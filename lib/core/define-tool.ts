@@ -153,29 +153,26 @@ export function materializeDefinedTool<TContext = unknown>(
   });
 }
 
-/** Creates a typed key for sharing values cleanly inside a `TypedStateMap` without casts. */
+/** Creates a typed symbol key for sharing values cleanly inside `TypedStateMap` or `tool.meta`. */
 export function createContextKey<T>(description: string): ContextKey<T> {
-  return Object.freeze({
-    symbol: Symbol(description),
-    description,
-  });
+  return Symbol(description) as ContextKey<T>;
 }
 
 export function createTypedStateMap(): TypedStateMap {
   const store = new Map<symbol, unknown>();
   return {
     get<T>(key: ContextKey<T>): T | undefined {
-      return store.get(key.symbol) as T | undefined;
+      return store.get(key) as T | undefined;
     },
     set<T>(key: ContextKey<T>, value: T) {
-      store.set(key.symbol, value);
+      store.set(key, value);
       return this;
     },
     has<T>(key: ContextKey<T>): boolean {
-      return store.has(key.symbol);
+      return store.has(key);
     },
     delete<T>(key: ContextKey<T>): boolean {
-      return store.delete(key.symbol);
+      return store.delete(key);
     },
   };
 }

@@ -43,8 +43,6 @@ export interface ToolSearchOptions<TContext = unknown> {
   readonly search?: ToolSearchMatcherOptions<TContext>;
 }
 
-const DEFAULT_SESSION_ID = "__default__";
-
 export function createInMemoryToolSessionStore(maxSessions = 256): ToolSearchSessionStore {
   const sessions = new BoundedLru<string, Set<string>>(maxSessions);
 
@@ -154,9 +152,16 @@ function matchesPinnedRule<TContext>(
 export function toolSearch<TContext = unknown>(
   options: ToolSearchOptions<TContext> = {},
 ): ToolPlugin<TContext> {
+  if (options.session && typeof options.session.getId !== "function") {
+    throw new Error("toolSearch session.getId must be a function.");
+  }
+
   const pinnedRules = options.pinned ?? [];
-  const store = options.session?.store ?? createInMemoryToolSessionStore();
-  const getSessionId = options.session?.getId ?? (() => DEFAULT_SESSION_ID);
+  const defaultActivated = options.session ? undefined : new Set<string>();
+  const sessionStore = options.session
+    ? (options.session.store ?? createInMemoryToolSessionStore())
+    : undefined;
+  const getSessionId = options.session?.getId;
   const searchToolName = options.search?.toolName ?? "search_tools";
   const searchLimit = options.search?.limit ?? 5;
   const searchDescription =
@@ -164,10 +169,24 @@ export function toolSearch<TContext = unknown>(
     "Search available tools by name or purpose. Matched tools are activated for subsequent turns.";
   const matcher = options.search?.matcher ?? defaultSearchTools;
 
+  const getActivatedNames = async (context: TContext): Promise<ReadonlySet<string>> => {
+    if (defaultActivated) return defaultActivated;
+    return new Set((await sessionStore!.get(getSessionId!(context))) ?? []);
+  };
+
+  const addActivatedNames = async (context: TContext, names: readonly string[]): Promise<void> => {
+    if (defaultActivated) {
+      for (const name of names) {
+        defaultActivated.add(name);
+      }
+      return;
+    }
+    await sessionStore!.add(getSessionId!(context), names);
+  };
+
   return {
     async resolveTools(tools, { context }) {
-      const sessionId = getSessionId(context);
-      const activatedNames = new Set((await store.get(sessionId)) ?? []);
+      const activatedNames = await getActivatedNames(context);
 
       const visible: ToolDefinition<any, any, TContext>[] = [];
       const searchable: ToolDefinition<any, any, TContext>[] = [];
@@ -196,11 +215,10 @@ export function toolSearch<TContext = unknown>(
               .describe("Tool name or short keywords describing its purpose."),
           }),
           execute: async ({ query }, callCtx: TContext) => {
-            const callSessionId = getSessionId(callCtx);
             const hits = await matcher(query, searchable, searchLimit);
             if (hits.length > 0) {
-              await store.add(
-                callSessionId,
+              await addActivatedNames(
+                callCtx,
                 hits.map((tool) => tool.name),
               );
             }

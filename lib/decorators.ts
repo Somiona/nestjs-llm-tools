@@ -119,10 +119,10 @@ export const ToolParam = (option?: ToolParamOptions): MethodParamDecorator => {
       );
     }
 
-    const name = normalized?.name ?? getParamName(target, propertyKey.toString(), parameterIndex);
+    const name = normalized?.name ?? getParamName(target, propertyKey, parameterIndex);
     if (!name) {
       throw new Error(
-        `Cannot infer parameter name. Please specify the 'name' option in ToolParam for ${target}.${propertyKey.toString()}[${parameterIndex}].`,
+        `Cannot infer parameter name. Please specify the 'name' option in ToolParam for ${String(propertyKey)}[${parameterIndex}].`,
       );
     }
 
@@ -142,7 +142,7 @@ export const ToolParam = (option?: ToolParamOptions): MethodParamDecorator => {
 
     if (!type) {
       throw new Error(
-        `Cannot infer parameter type. Please specify the 'type' option in ToolParam for ${target}.${propertyKey.toString()}[${parameterIndex}].`,
+        `Cannot infer parameter type. Please specify the 'type' option in ToolParam for ${String(propertyKey)}[${parameterIndex}].`,
       );
     }
 

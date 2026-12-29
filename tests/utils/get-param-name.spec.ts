@@ -41,4 +41,17 @@ describe("getParamName", () => {
 
     expect(paramName).toBeUndefined();
   });
+
+  it("should support symbol-keyed methods and safely return undefined for missing methods", () => {
+    const symMethod = Symbol("myTool");
+    class TestClass {
+      [symMethod](city: string, units = "c") {
+        return [city, units];
+      }
+    }
+
+    expect(getParamName(TestClass.prototype, symMethod, 0)).toBe("city");
+    expect(getParamName(TestClass.prototype, symMethod, 1)).toBe("units");
+    expect(getParamName(TestClass.prototype, Symbol("missing"), 0)).toBeUndefined();
+  });
 });

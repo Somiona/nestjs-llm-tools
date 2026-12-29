@@ -148,4 +148,27 @@ describe("presets/discovery/tool-search", () => {
     const otherSession = await ctxApp.service.resolve({ context: s2 });
     expect(otherSession.tools.map((t) => t.name)).toEqual(["core_time", "search_tools"]);
   });
+
+  it("should isolate default single-session state without magic string keys and validate session.getId", async () => {
+    const defaultApp = await createToolsTestApp({
+      moduleOptions: { use: [toolSearch({ pinned: ["core.*"] })] },
+      providers: [CatalogTools],
+    });
+    try {
+      const turn1 = await defaultApp.service.resolve();
+      expect(turn1.tools.map((t) => t.name)).toEqual(["core_time", "search_tools"]);
+
+      await turn1.execute({ name: "search_tools", arguments: { query: "shipping" } });
+      const turn2 = await defaultApp.service.resolve();
+      expect(turn2.tools.map((t) => t.name)).toEqual([
+        "core_time",
+        "shipping_track_package",
+        "search_tools",
+      ]);
+    } finally {
+      await defaultApp.close();
+    }
+
+    expect(() => toolSearch({ session: {} as any })).toThrow(/session\.getId must be a function/);
+  });
 });

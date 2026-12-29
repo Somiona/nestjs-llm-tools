@@ -5,9 +5,12 @@ import {
   createContextKey,
   createToolKit,
   createTypedStateMap,
+  isDefinedTool,
+  TOOL_CONTAINER_TOKEN,
   ToolContext,
   ToolParam,
   ToolSignal,
+  ToolTimeoutError,
   ToolValidationError,
 } from "../../index";
 import { createToolsTestApp, type ToolsTestApp } from "../helpers/create-test-app";
@@ -213,14 +216,43 @@ describe("core/define-tool & typed declarations", () => {
     );
   });
 
-  it("should provide typed state keys via createContextKey()", () => {
+  it("should provide typed symbol keys via createContextKey() usable in TypedStateMap and tool.meta", () => {
     const StartedAt = createContextKey<number>("startedAt");
     const state = createTypedStateMap();
+
+    expect(typeof StartedAt).toBe("symbol");
+    expect(StartedAt.description).toBe("startedAt");
 
     expect(state.has(StartedAt)).toBe(false);
     state.set(StartedAt, 12345);
     expect(state.get(StartedAt)).toBe(12345);
     expect(state.delete(StartedAt)).toBe(true);
     expect(state.get(StartedAt)).toBeUndefined();
+
+    const metaTool = defineTool({
+      name: "meta_demo",
+      description: "Demo tool with symbol context key in meta",
+      meta: { [StartedAt]: 99 },
+      execute: () => "ok",
+    });
+    expect(metaTool.meta?.[StartedAt]).toBe(99);
+  });
+
+  it("should use global Symbol.for identities for tokens, defined tools, and cross-bundle errors", () => {
+    expect(TOOL_CONTAINER_TOKEN).toBe(Symbol.for("nestjs-llm-tools:tool-container"));
+    expect(isDefinedTool({ [Symbol.for("nestjs-llm-tools:defined-tool")]: true })).toBe(true);
+
+    const foreignValidationError = Object.assign(new Error("foreign"), {
+      [Symbol.for("nestjs-llm-tools:error-kind")]: "ToolValidationError",
+    });
+    expect(foreignValidationError instanceof ToolValidationError).toBe(true);
+    expect(foreignValidationError instanceof ToolTimeoutError).toBe(false);
+
+    class CustomValidationError extends ToolValidationError {}
+    const baseErr = new ToolValidationError("demo", "input", []);
+    const subErr = new CustomValidationError("demo", "input", []);
+    expect(subErr instanceof ToolValidationError).toBe(true);
+    expect(subErr instanceof CustomValidationError).toBe(true);
+    expect(baseErr instanceof CustomValidationError).toBe(false);
   });
 });

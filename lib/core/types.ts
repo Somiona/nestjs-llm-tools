@@ -32,11 +32,14 @@ export interface NestToolSource {
   readonly propertyKey?: string | symbol;
 }
 
+declare const SCHEMA_TYPES_BRAND: unique symbol;
+declare const CONTEXT_KEY_TYPE: unique symbol;
+
 export interface ToolSchemaAdapter<TOutput = unknown, TInput = TOutput> {
   readonly jsonSchema: JsonSchemaObject;
   parse(value: unknown): Awaitable<TOutput>;
   /** Phantom type carrier; unused at runtime. */
-  readonly _types?: { readonly input: TInput; readonly output: TOutput };
+  readonly [SCHEMA_TYPES_BRAND]?: { readonly input: TInput; readonly output: TOutput };
 }
 
 /** Server-side normalized tool descriptor. Use provider adapters to project for LLMs. */
@@ -218,12 +221,10 @@ export interface MappedToolDefinition extends LlmToolDefinition {
   readonly definition: ToolDefinition;
 }
 
-export interface ContextKey<T> {
-  readonly symbol: symbol;
-  readonly description: string;
+export type ContextKey<T> = symbol & {
   /** Phantom type carrier; unused at runtime. */
-  readonly _type?: T;
-}
+  readonly [CONTEXT_KEY_TYPE]?: T;
+};
 
 export interface TypedStateMap {
   get<T>(key: ContextKey<T>): T | undefined;
