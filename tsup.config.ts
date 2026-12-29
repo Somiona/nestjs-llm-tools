@@ -1,6 +1,6 @@
-import { defineConfig } from "tsup";
+import { defineConfig, type Options } from "tsup";
 
-export default defineConfig({
+const config: Options = {
   entry: {
     index: "index.ts",
     "adapters/openai": "lib/adapters/openai.ts",
@@ -17,4 +17,6 @@ export default defineConfig({
   clean: true,
   dts: true,
   outDir: "dist",
-});
+};
+
+export default defineConfig(config) as Options;

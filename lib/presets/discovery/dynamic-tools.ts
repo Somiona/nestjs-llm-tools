@@ -14,7 +14,7 @@ export interface DynamicToolsOptions<TContext = unknown> {
     context: TContext,
     signal: AbortSignal,
   ) => Awaitable<readonly (ToolDefinition<any, any, TContext> | DefinedTool<any, any, TContext>)[]>;
-  readonly cache?: DynamicToolsCacheOptions<TContext>;
+  readonly cache?: DynamicToolsCacheOptions<NoInfer<TContext>>;
 }
 
 /**

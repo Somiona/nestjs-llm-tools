@@ -36,11 +36,11 @@ export interface ToolSearchMatcherOptions<TContext> {
 
 export interface ToolSearchOptions<TContext = unknown> {
   /** Tools kept visible on every turn (exact names, tag globs like `"core.*"`, or predicates). */
-  readonly pinned?: readonly PinnedToolRule<TContext>[];
+  readonly pinned?: readonly PinnedToolRule<NoInfer<TContext>>[];
   /** Session state tracking which tools have been activated by previous searches. */
   readonly session?: ToolSearchSessionOptions<TContext>;
   /** Search tool name, limit, and optional custom matcher. */
-  readonly search?: ToolSearchMatcherOptions<TContext>;
+  readonly search?: ToolSearchMatcherOptions<NoInfer<TContext>>;
 }
 
 export function createInMemoryToolSessionStore(maxSessions = 256): ToolSearchSessionStore {

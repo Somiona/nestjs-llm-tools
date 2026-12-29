@@ -12,6 +12,8 @@ import {
   ToolSignal,
   ToolTimeoutError,
   ToolValidationError,
+  type ContextKey,
+  type ToolInterceptorFn,
 } from "../../index";
 import { createToolsTestApp, type ToolsTestApp } from "../helpers/create-test-app";
 
@@ -254,5 +256,47 @@ describe("core/define-tool & typed declarations", () => {
     expect(subErr instanceof ToolValidationError).toBe(true);
     expect(subErr instanceof CustomValidationError).toBe(true);
     expect(baseErr instanceof CustomValidationError).toBe(false);
+  });
+
+  it("should preserve literal name/tags via const type parameters and enforce ContextKey invariance", () => {
+    const literalTool = defineTool({
+      name: "notes_ping",
+      tags: ["notes.read", "core"],
+      description: "Ping notes",
+      execute: () => "pong",
+    });
+
+    const exactName: "notes_ping" = literalTool.name;
+    const exactTags: readonly ["notes.read", "core"] = literalTool.tags;
+    expect(exactName).toBe("notes_ping");
+    expect(exactTags).toEqual(["notes.read", "core"]);
+
+    const numKey = createContextKey<number>("count");
+    // @ts-expect-error ContextKey<T> must be invariant so widening cannot corrupt stored values
+    const widenedKey: ContextKey<number | string> = numKey;
+    expect(widenedKey).toBe(numKey);
+
+    const genericInterceptor: ToolInterceptorFn<unknown> = (_ctx, next) => next();
+    const scopedInterceptor: ToolInterceptorFn<AuthPrincipal> = genericInterceptor;
+    expect(scopedInterceptor).toBe(genericInterceptor);
+  });
+
+  it("should support Symbol.dispose / using for LlmToolsService.register()", async () => {
+    const tempTool = defineTool({
+      name: "temp_disposable_tool",
+      description: "Temporary tool cleaned up on scope exit",
+      execute: () => "ephemeral",
+    });
+
+    {
+      using reg = ctxApp.service.register(tempTool);
+      expect(typeof reg).toBe("function");
+      expect(typeof reg[Symbol.dispose]).toBe("function");
+      expect(await ctxApp.service.callTool("temp_disposable_tool", {})).toBe("ephemeral");
+    }
+
+    expect(
+      ctxApp.service.getToolDefinitions().some((t) => t.name === "temp_disposable_tool"),
+    ).toBe(false);
   });
 });

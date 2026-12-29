@@ -14,21 +14,26 @@ import type {
   TypedStateMap,
 } from "./types";
 
-export const EMPTY_INPUT_SCHEMA = z.strictObject({});
+export const EMPTY_INPUT_SCHEMA: z.ZodObject<
+  Record<string, never>,
+  z.core.$strict
+> = z.strictObject({});
 
 export interface DefineToolSpec<
   TInputSchema extends z.ZodType = typeof EMPTY_INPUT_SCHEMA,
   TOutputSchema extends z.ZodType | undefined = undefined,
   TContext = unknown,
+  TName extends string | undefined = string | undefined,
+  TTags extends readonly string[] = readonly string[],
 > {
-  readonly name?: string;
+  readonly name?: TName;
   readonly description: string;
   readonly summary?: string;
-  readonly tags?: readonly string[];
+  readonly tags?: TTags;
   readonly annotations?: ToolAnnotations;
   readonly input?: TInputSchema;
   readonly output?: TOutputSchema;
-  readonly interceptors?: readonly ToolInterceptorEntry<TContext>[];
+  readonly interceptors?: readonly ToolInterceptorEntry<NoInfer<TContext>>[];
   readonly meta?: Readonly<Record<string | symbol, unknown>>;
   readonly execute: (
     input: z.output<TInputSchema>,
@@ -60,14 +65,18 @@ export function defineTool<
   TInputSchema extends z.ZodType = typeof EMPTY_INPUT_SCHEMA,
   TOutputSchema extends z.ZodType | undefined = undefined,
   TContext = unknown,
+  const TName extends string | undefined = string | undefined,
+  const TTags extends readonly string[] = readonly string[],
 >(
-  spec: DefineToolSpec<TInputSchema, TOutputSchema, TContext>,
+  spec: DefineToolSpec<TInputSchema, TOutputSchema, TContext, TName, TTags>,
 ): DefinedTool<
   z.output<TInputSchema>,
   TOutputSchema extends z.ZodType ? z.output<TOutputSchema> : unknown,
-  TContext
+  TContext,
+  TName,
+  TTags
 > {
-  const tags = Object.freeze([...new Set(spec.tags ?? [])]);
+  const tags = Object.freeze([...new Set(spec.tags ?? [])]) as unknown as TTags;
   tags.forEach(validateToolTag);
 
   const label = spec.name ?? "anonymous_tool";
@@ -77,12 +86,10 @@ export function defineTool<
     ? createZodSchemaAdapter(spec.output, label, "output")
     : undefined;
 
-  const defined: DefinedTool<
-    z.output<TInputSchema>,
-    TOutputSchema extends z.ZodType ? z.output<TOutputSchema> : unknown,
-    TContext
-  > = {
-    [DEFINED_TOOL_SYMBOL]: true,
+  type ResolvedOutput = TOutputSchema extends z.ZodType ? z.output<TOutputSchema> : unknown;
+
+  const defined = {
+    [DEFINED_TOOL_SYMBOL]: true as const,
     ...(spec.name !== undefined ? { name: spec.name } : {}),
     description: spec.description,
     ...(spec.summary !== undefined ? { summary: spec.summary } : {}),
@@ -91,25 +98,14 @@ export function defineTool<
     inputSchema: inputValidator.jsonSchema,
     ...(outputValidator ? { outputSchema: outputValidator.jsonSchema } : {}),
     inputValidator,
-    ...(outputValidator
-      ? {
-          outputValidator: outputValidator as DefinedTool<
-            z.output<TInputSchema>,
-            TOutputSchema extends z.ZodType ? z.output<TOutputSchema> : unknown,
-            TContext
-          >["outputValidator"],
-        }
-      : {}),
+    ...(outputValidator ? { outputValidator } : {}),
     ...(spec.interceptors ? { interceptors: [...spec.interceptors] } : {}),
     ...(spec.meta ? { meta: spec.meta } : {}),
-    execute: spec.execute as DefinedTool<
-      z.output<TInputSchema>,
-      TOutputSchema extends z.ZodType ? z.output<TOutputSchema> : unknown,
-      TContext
-    >["execute"],
-  };
+    execute: spec.execute,
+  } as unknown as DefinedTool<z.output<TInputSchema>, ResolvedOutput, TContext, TName, TTags>;
 
-  return Object.freeze(defined);
+  Object.freeze(defined);
+  return defined;
 }
 
 export function isDefinedTool<TContext = any>(

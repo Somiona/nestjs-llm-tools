@@ -35,11 +35,11 @@ export interface NestToolSource {
 declare const SCHEMA_TYPES_BRAND: unique symbol;
 declare const CONTEXT_KEY_TYPE: unique symbol;
 
-export interface ToolSchemaAdapter<TOutput = unknown, TInput = TOutput> {
+export interface ToolSchemaAdapter<out TOutput = unknown, in TInput = TOutput> {
   readonly jsonSchema: JsonSchemaObject;
   parse(value: unknown): Awaitable<TOutput>;
   /** Phantom type carrier; unused at runtime. */
-  readonly [SCHEMA_TYPES_BRAND]?: { readonly input: TInput; readonly output: TOutput };
+  readonly [SCHEMA_TYPES_BRAND]?: (input: TInput) => TOutput;
 }
 
 /** Server-side normalized tool descriptor. Use provider adapters to project for LLMs. */
@@ -51,8 +51,8 @@ export interface ToolDefinition<TInput = any, TOutput = any, TContext = any> {
   readonly annotations: Readonly<Required<ToolAnnotations>>;
   readonly inputSchema: JsonSchemaObject;
   readonly outputSchema?: JsonSchemaObject;
-  readonly inputValidator: ToolSchemaAdapter<TInput, unknown>;
-  readonly outputValidator?: ToolSchemaAdapter<unknown, TOutput>;
+  readonly inputValidator: ToolSchemaAdapter<TInput, never>;
+  readonly outputValidator?: ToolSchemaAdapter<TOutput, never>;
   readonly source?: NestToolSource;
   // Kept wide (`any`) so context-free tools remain assignable to typed runtimes.
   readonly interceptors?: readonly ToolInterceptorEntry<any>[];
@@ -61,28 +61,38 @@ export interface ToolDefinition<TInput = any, TOutput = any, TContext = any> {
 }
 
 /** Intermediate handle returned by `defineTool()`, auto-discovered on NestJS providers. */
-export interface DefinedTool<TInput = any, TOutput = any, TContext = any> {
+export type DefinedTool<
+  TInput = any,
+  TOutput = any,
+  TContext = any,
+  TName extends string | undefined = string | undefined,
+  TTags extends readonly string[] = readonly string[],
+> = {
   readonly [DEFINED_TOOL_SYMBOL]: true;
-  readonly name?: string;
   readonly description: string;
   readonly summary?: string;
-  readonly tags: readonly string[];
+  readonly tags: TTags;
   readonly annotations: Readonly<Required<ToolAnnotations>>;
   readonly inputSchema: JsonSchemaObject;
   readonly outputSchema?: JsonSchemaObject;
-  readonly inputValidator: ToolSchemaAdapter<TInput, unknown>;
-  readonly outputValidator?: ToolSchemaAdapter<unknown, TOutput>;
+  readonly inputValidator: ToolSchemaAdapter<TInput, never>;
+  readonly outputValidator?: ToolSchemaAdapter<TOutput, never>;
   readonly interceptors?: readonly ToolInterceptorEntry<any>[];
   readonly meta?: Readonly<Record<string | symbol, unknown>>;
   readonly execute: (input: TInput, context: TContext, meta: ToolCallMeta) => Awaitable<TOutput>;
-}
+} & (undefined extends TName
+  ? { readonly name?: Exclude<TName, undefined> }
+  : { readonly name: TName });
+
+/** Callable disposer returned by `LlmToolsService.register()`; also works with TS 5.2 `using`. */
+export type ToolRegistration = (() => void) & Disposable;
 
 // ---------------------------------------------------------------------------
 // Interceptors, Plugins & Execution
 // ---------------------------------------------------------------------------
 
 /** Read-only context passed to `ToolInterceptor`, modeled after NestJS `ExecutionContext`. */
-export interface ToolExecutionContext<TContext = unknown> {
+export interface ToolExecutionContext<out TContext = unknown> {
   readonly tool: ToolDefinition<any, any, any>;
   readonly args: unknown;
   readonly context: TContext;
@@ -96,12 +106,12 @@ export interface ToolExecutionContext<TContext = unknown> {
 
 export type ToolNext = (overrideArgs?: unknown) => Promise<unknown>;
 
-export type ToolInterceptorFn<TContext = unknown> = (
+export type ToolInterceptorFn<in TContext = unknown> = (
   ctx: ToolExecutionContext<TContext>,
   next: ToolNext,
 ) => Awaitable<unknown>;
 
-export interface ToolInterceptor<TContext = unknown> {
+export interface ToolInterceptor<in TContext = unknown> {
   intercept: ToolInterceptorFn<TContext>;
 }
 
@@ -221,10 +231,12 @@ export interface MappedToolDefinition extends LlmToolDefinition {
   readonly definition: ToolDefinition;
 }
 
-export type ContextKey<T> = symbol & {
+interface ContextKeyBrand<in out T> {
   /** Phantom type carrier; unused at runtime. */
-  readonly [CONTEXT_KEY_TYPE]?: T;
-};
+  readonly [CONTEXT_KEY_TYPE]?: (value: T) => T;
+}
+
+export type ContextKey<T> = symbol & ContextKeyBrand<T>;
 
 export interface TypedStateMap {
   get<T>(key: ContextKey<T>): T | undefined;

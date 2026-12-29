@@ -171,4 +171,27 @@ describe("presets/discovery/tool-search", () => {
 
     expect(() => toolSearch({ session: {} as any })).toThrow(/session\.getId must be a function/);
   });
+
+  it("should infer TContext across sibling callbacks via NoInfer without explicit type arguments", () => {
+    const dyn = dynamicTools({
+      provide: (ctx: { tenantId: string }) => [
+        defineTool({
+          name: `dyn_${ctx.tenantId}`,
+          description: "Dynamic tool",
+          execute: () => ctx.tenantId,
+        }),
+      ],
+      cache: {
+        key: (ctx) => ctx.tenantId.toUpperCase(),
+      },
+    });
+
+    const search = toolSearch({
+      session: { getId: (ctx: { sessionId: string }) => ctx.sessionId },
+      pinned: [(_tool, ctx) => ctx.sessionId.startsWith("admin_")],
+    });
+
+    expect(dyn.resolveTools).toBeDefined();
+    expect(search.resolveTools).toBeDefined();
+  });
 });

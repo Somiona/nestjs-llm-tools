@@ -21,11 +21,16 @@ import type {
   ToolInterceptorEntry,
   ToolInterceptorFn,
   ToolPlugin,
+  ToolRegistration,
   ToolUseEntry,
 } from "./core/types";
 import { matchesToolTags } from "./utils/tags";
 
 const NEVER_ABORTED_SIGNAL = new AbortController().signal;
+const DISPOSE_SYMBOL: typeof Symbol.dispose =
+  typeof Symbol.dispose === "symbol"
+    ? Symbol.dispose
+    : (Symbol.for("Symbol.dispose") as typeof Symbol.dispose);
 
 function isClassToken<TContext>(
   entry: unknown,
@@ -54,6 +59,9 @@ function isPluginObject<TContext>(entry: unknown): entry is ToolPlugin<TContext>
 export class LlmToolsService<TContext = unknown> {
   private readonly runtimeTools = new Map<string, ToolDefinition<any, any, TContext>>();
 
+  private readonly useEntries: readonly ToolUseEntry<TContext>[];
+  private readonly moduleRef: ModuleRef | undefined;
+
   constructor(
     @Inject(MAPPED_TOOLS_TOKEN)
     private readonly tools: Record<string, MappedToolDefinition>,
@@ -61,16 +69,22 @@ export class LlmToolsService<TContext = unknown> {
     private readonly container: LlmToolDefinition[],
     @Optional()
     @Inject(TOOL_USE_ITEMS_TOKEN)
-    private readonly useEntries: readonly ToolUseEntry<TContext>[] = [],
+    useEntries?: readonly ToolUseEntry<TContext>[],
     @Optional()
-    private readonly moduleRef?: ModuleRef,
-  ) {}
+    @Inject(ModuleRef)
+    moduleRef?: ModuleRef,
+  ) {
+    this.useEntries = useEntries ?? [];
+    this.moduleRef = moduleRef;
+  }
 
   /**
    * Programmatically register a tool at runtime (accepts `defineTool(...)` or `ToolDefinition`).
-   * Returns an unregister disposer function.
+   * Returns a callable disposer that also implements `Symbol.dispose` for `using`.
    */
-  register(tool: ToolDefinition<any, any, TContext> | DefinedTool<any, any, TContext>): () => void {
+  register(
+    tool: ToolDefinition<any, any, TContext> | DefinedTool<any, any, TContext>,
+  ): ToolRegistration {
     const definition: ToolDefinition<any, any, TContext> = isDefinedTool<TContext>(tool)
       ? materializeDefinedTool<TContext>(tool, tool.name ?? "")
       : (tool as ToolDefinition<any, any, TContext>);
@@ -78,9 +92,10 @@ export class LlmToolsService<TContext = unknown> {
       throw new Error(`Duplicate LLM tool name "${definition.name}".`);
     }
     this.runtimeTools.set(definition.name, definition);
-    return () => {
+    const dispose = (): void => {
       this.runtimeTools.delete(definition.name);
     };
+    return Object.assign(dispose, { [DISPOSE_SYMBOL]: dispose }) as ToolRegistration;
   }
 
   /** Returns all registered server-side `ToolDefinition`s (discovered + programmatic). */
@@ -148,7 +163,11 @@ export class LlmToolsService<TContext = unknown> {
     params: string | Record<string, unknown>,
     context?: TContext,
   ): Promise<TResult> {
-    return this.execute<TResult>({ name, arguments: params, context });
+    return this.execute<TResult>({
+      name,
+      arguments: params,
+      ...(context !== undefined ? { context } : {}),
+    });
   }
 
   /** Returns legacy container definitions (preserved for backward compatibility). */
@@ -160,7 +179,11 @@ export class LlmToolsService<TContext = unknown> {
     return zodToJsonSchema(buildParamsZodObject(toolParams ?? {}), "input");
   }
 
-  getToolsWithJsonSchemaParams() {
+  getToolsWithJsonSchemaParams(): {
+    name: string;
+    description: string;
+    parameters: JsonSchemaObject;
+  }[] {
     return this.getToolDefinitions().map((tool) => ({
       name: tool.name,
       description: tool.description,

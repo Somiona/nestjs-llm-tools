@@ -2,7 +2,7 @@ import type { z } from "zod";
 
 export type ToolValidationPhase = "input" | "output";
 
-const ERROR_KIND_SYMBOL = Symbol.for("nestjs-llm-tools:error-kind");
+const ERROR_KIND_SYMBOL: unique symbol = Symbol.for("nestjs-llm-tools:error-kind");
 
 function isErrorKind(
   ctor: abstract new (...args: any[]) => Error,
@@ -17,9 +17,11 @@ function isErrorKind(
   return (value as { [ERROR_KIND_SYMBOL]?: unknown })[ERROR_KIND_SYMBOL] === kind;
 }
 
-export class ToolValidationError extends Error {
-  readonly [ERROR_KIND_SYMBOL] = "ToolValidationError";
+function attachErrorKind(instance: Error, kind: string): void {
+  Object.defineProperty(instance, ERROR_KIND_SYMBOL, { value: kind });
+}
 
+export class ToolValidationError extends Error {
   static override [Symbol.hasInstance](value: unknown): boolean {
     return isErrorKind(ToolValidationError, this, value, "ToolValidationError");
   }
@@ -31,12 +33,11 @@ export class ToolValidationError extends Error {
   ) {
     super(`Invalid ${phase} for tool "${toolName}": ${issues.map((i) => i.message).join("; ")}`);
     this.name = "ToolValidationError";
+    attachErrorKind(this, "ToolValidationError");
   }
 }
 
 export class ToolNotFoundError extends Error {
-  readonly [ERROR_KIND_SYMBOL] = "ToolNotFoundError";
-
   static override [Symbol.hasInstance](value: unknown): boolean {
     return isErrorKind(ToolNotFoundError, this, value, "ToolNotFoundError");
   }
@@ -44,12 +45,11 @@ export class ToolNotFoundError extends Error {
   constructor(readonly toolName: string) {
     super(`No llm tool with name "${toolName}" found.`);
     this.name = "ToolNotFoundError";
+    attachErrorKind(this, "ToolNotFoundError");
   }
 }
 
 export class ToolArgumentsParseError extends Error {
-  readonly [ERROR_KIND_SYMBOL] = "ToolArgumentsParseError";
-
   static override [Symbol.hasInstance](value: unknown): boolean {
     return isErrorKind(ToolArgumentsParseError, this, value, "ToolArgumentsParseError");
   }
@@ -61,12 +61,11 @@ export class ToolArgumentsParseError extends Error {
   ) {
     super(`Failed to parse arguments for tool "${toolName}": ${reason}`);
     this.name = "ToolArgumentsParseError";
+    attachErrorKind(this, "ToolArgumentsParseError");
   }
 }
 
 export class ToolTimeoutError extends Error {
-  readonly [ERROR_KIND_SYMBOL] = "ToolTimeoutError";
-
   static override [Symbol.hasInstance](value: unknown): boolean {
     return isErrorKind(ToolTimeoutError, this, value, "ToolTimeoutError");
   }
@@ -77,12 +76,11 @@ export class ToolTimeoutError extends Error {
   ) {
     super(`Tool "${toolName}" timed out after ${timeoutMs}ms.`);
     this.name = "ToolTimeoutError";
+    attachErrorKind(this, "ToolTimeoutError");
   }
 }
 
 export class ToolAbortedError extends Error {
-  readonly [ERROR_KIND_SYMBOL] = "ToolAbortedError";
-
   static override [Symbol.hasInstance](value: unknown): boolean {
     return isErrorKind(ToolAbortedError, this, value, "ToolAbortedError");
   }
@@ -93,5 +91,6 @@ export class ToolAbortedError extends Error {
   ) {
     super(`Tool "${toolName}" execution was aborted.`);
     this.name = "ToolAbortedError";
+    attachErrorKind(this, "ToolAbortedError");
   }
 }

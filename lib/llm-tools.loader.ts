@@ -41,7 +41,7 @@ export class LlmToolsLoader implements OnModuleInit {
     private readonly moduleOptions: LlmToolsModuleOptions,
   ) {}
 
-  onModuleInit() {
+  onModuleInit(): void {
     const providers = [
       ...this.discoveryService.getProviders(),
       ...this.discoveryService.getControllers(),
@@ -76,10 +76,7 @@ export class LlmToolsLoader implements OnModuleInit {
             ? ([methodName, metadata, method as (...args: any[]) => any] as const)
             : null;
         })
-        .filter(
-          (entry): entry is readonly [string, LlmToolOptions, (...args: any[]) => any] =>
-            entry !== null,
-        );
+        .filter((entry) => entry !== null);
 
       const definedPropertyTools =
         instance && typeof instance === "object"
