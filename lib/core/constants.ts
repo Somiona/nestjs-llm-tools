@@ -1,0 +1,12 @@
+export const TOOLS_METAKEY = Symbol("LLM_TOOLS");
+export const TOOL_PARAM_METAKEY = Symbol("LLM_TOOL_PARAM");
+export const TOOL_CONTEXT_METAKEY = Symbol("LLM_TOOL_CONTEXT");
+export const TOOL_SIGNAL_METAKEY = Symbol("LLM_TOOL_SIGNAL");
+export const TOOL_INTERCEPTORS_METAKEY = Symbol("LLM_TOOL_INTERCEPTORS");
+
+export const DEFINED_TOOL_SYMBOL = Symbol("LLM_DEFINED_TOOL");
+
+export const TOOL_CONTAINER_TOKEN = Symbol("LLM_TOOL_CONTAINER");
+export const MODULE_CONFIG_TOKEN = Symbol("LLM_TOOL_MODULE_CONFIG");
+export const MAPPED_TOOLS_TOKEN = Symbol("LLM_TOOL_MAPPED_TOOLS");
+export const TOOL_USE_ITEMS_TOKEN = Symbol("LLM_TOOL_USE_ITEMS");

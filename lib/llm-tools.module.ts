@@ -1,12 +1,18 @@
-import { Module, type Provider } from "@nestjs/common";
+import { Module, type DynamicModule, type ModuleMetadata, type Provider } from "@nestjs/common";
 import { DiscoveryModule } from "@nestjs/core";
-import { LlmToolsService } from "./llm-tools.service";
-import { MAPPED_TOOLS_TOKEN, MODULE_CONFIG_TOKEN, TOOL_CONTAINER_TOKEN } from "./constants";
+import {
+  MAPPED_TOOLS_TOKEN,
+  MODULE_CONFIG_TOKEN,
+  TOOL_CONTAINER_TOKEN,
+  TOOL_USE_ITEMS_TOKEN,
+} from "./core/constants";
+import type { ToolUseEntry } from "./core/types";
 import { LlmToolsLoader } from "./llm-tools.loader";
+import { LlmToolsService } from "./llm-tools.service";
 
-export interface LlmToolsModuleOptions {
+export interface LlmToolsModuleOptions<TContext = any> {
   /**
-   * Prefix tool name with class name
+   * Prefix tool name with class name when no explicit `name` is provided.
    * @default true
    */
   prefixClassName?: boolean;
@@ -16,6 +22,12 @@ export interface LlmToolsModuleOptions {
    * @default "_"
    */
   nameSeparator?: string;
+  /** Additional NestJS modules imported for DI-managed interceptors/plugins. */
+  imports?: ModuleMetadata["imports"];
+  /** Additional providers available to interceptors/plugins. */
+  providers?: Provider[];
+  /** Global interceptors and plugins executed in order. */
+  use?: readonly ToolUseEntry<TContext>[];
 }
 
 @Module({})
@@ -34,19 +46,20 @@ export class LlmToolsModule {
     ];
   }
 
-  static forRoot(options?: LlmToolsModuleOptions) {
-    const resolvedOptions: Required<LlmToolsModuleOptions> = {
-      prefixClassName: true,
-      nameSeparator: "_",
-      ...options,
+  static forRoot<TContext = any>(options?: LlmToolsModuleOptions<TContext>): DynamicModule {
+    const resolvedOptions = {
+      prefixClassName: options?.prefixClassName ?? true,
+      nameSeparator: options?.nameSeparator ?? "_",
     };
 
     return {
       module: LlmToolsModule,
-      imports: [DiscoveryModule],
+      imports: [DiscoveryModule, ...(options?.imports ?? [])],
       providers: [
         ...this.createStateProviders(),
         { provide: MODULE_CONFIG_TOKEN, useValue: resolvedOptions },
+        { provide: TOOL_USE_ITEMS_TOKEN, useValue: options?.use ?? [] },
+        ...(options?.providers ?? []),
         LlmToolsLoader,
         LlmToolsService,
       ],

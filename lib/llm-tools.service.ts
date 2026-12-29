@@ -1,197 +1,326 @@
-import { Inject, Injectable } from "@nestjs/common";
-import { z } from "zod";
-import { MAPPED_TOOLS_TOKEN, TOOL_CONTAINER_TOKEN } from "./constants";
-import type { LlmToolDefinition, LlmToolParam, MappedToolDefinition } from "./types";
-import type { ChatCompletionFunctionTool } from "openai/resources/index.mjs";
-import { type JSONSchema } from "json-schema-typed";
+import { Inject, Injectable, Optional, type Type } from "@nestjs/common";
+import { ModuleRef } from "@nestjs/core";
+import { toOpenAITools, type OpenAIFunctionTool } from "./adapters/openai";
+import { MAPPED_TOOLS_TOKEN, TOOL_CONTAINER_TOKEN, TOOL_USE_ITEMS_TOKEN } from "./core/constants";
+import { isDefinedTool, materializeDefinedTool } from "./core/define-tool";
+import { ToolAbortedError, ToolNotFoundError } from "./core/errors";
+import { runInterceptorPipeline } from "./core/pipeline";
+import { buildParamsZodObject, parseToolCallArguments, zodToJsonSchema } from "./core/schema";
+import type {
+  DefinedTool,
+  JsonSchemaObject,
+  LlmToolDefinition,
+  MappedToolDefinition,
+  ResolvedToolkit,
+  ResolveToolsOptions,
+  ToolCallMeta,
+  ToolDefinition,
+  ToolExecuteRequest,
+  ToolExecutionContext,
+  ToolInterceptor,
+  ToolInterceptorEntry,
+  ToolInterceptorFn,
+  ToolPlugin,
+  ToolUseEntry,
+} from "./core/types";
+import { matchesToolTags } from "./utils/tags";
 
-/**
- * Service for managing and executing LLM tools.
- *
- * This service provides methods to retrieve registered LLM tool definitions
- * and execute them with parameters from LLM function calls.
- *
- * @example
- * ```typescript
- * @Injectable()
- * export class MyService {
- *   constructor(private readonly llmToolsService: LlmToolsService) {}
- *
- *   async handleLlmResponse() {
- *     // Get all available tools
- *     const tools = this.llmToolsService.getTools();
- *
- *     // Send tools to LLM and get response...
- *
- *     // Execute the tool call
- *     const result = await this.llmToolsService.callTool(
- *       'WeatherService_getWeather',
- *       { location: 'San Francisco, CA', units: 'celsius' }
- *     );
- *   }
- * }
- * ```
- */
+const NEVER_ABORTED_SIGNAL = new AbortController().signal;
+
+function isClassToken<TContext>(
+  entry: unknown,
+): entry is Type<ToolInterceptor<TContext> | ToolPlugin<TContext>> {
+  if (typeof entry !== "function") return false;
+  const proto = (entry as { prototype?: Record<string, unknown> }).prototype;
+  if (!proto) return false;
+  return (
+    typeof proto.intercept === "function" ||
+    typeof proto.resolveTools === "function" ||
+    typeof proto.resolveMissingTool === "function"
+  );
+}
+
+function isPluginObject<TContext>(entry: unknown): entry is ToolPlugin<TContext> {
+  if (entry === null || typeof entry !== "object") return false;
+  const candidate = entry as Record<string, unknown>;
+  return (
+    typeof candidate.resolveTools === "function" ||
+    typeof candidate.resolveMissingTool === "function" ||
+    typeof candidate.intercept === "function"
+  );
+}
+
 @Injectable()
-export class LlmToolsService {
+export class LlmToolsService<TContext = unknown> {
+  private readonly runtimeTools = new Map<string, ToolDefinition<any, any, TContext>>();
+
   constructor(
     @Inject(MAPPED_TOOLS_TOKEN)
     private readonly tools: Record<string, MappedToolDefinition>,
     @Inject(TOOL_CONTAINER_TOKEN)
     private readonly container: LlmToolDefinition[],
+    @Optional()
+    @Inject(TOOL_USE_ITEMS_TOKEN)
+    private readonly useEntries: readonly ToolUseEntry<TContext>[] = [],
+    @Optional()
+    private readonly moduleRef?: ModuleRef,
   ) {}
 
   /**
-   * Retrieves all registered LLM tool definitions.
-   *
-   * Returns an array of tool definitions that can be sent to LLM APIs
-   * for function calling. Each definition includes the tool name, description,
-   * and parameter schemas.
-   *
-   * @returns A copy of the tool definitions array
-   *
-   * @example
-   * ```typescript
-   * const tools = this.llmToolsService.getTools();
-   * // Returns: [
-   * //   {
-   * //     name: 'WeatherService_getWeather',
-   * //     description: 'Get the current weather for a specific location',
-   * //     parameters: { ... }
-   * //   },
-   * //   ...
-   * // ]
-   * ```
+   * Programmatically register a tool at runtime (accepts `defineTool(...)` or `ToolDefinition`).
+   * Returns an unregister disposer function.
    */
-  getTools() {
-    return [...this.container];
-  }
-
-  private toZodParamSchema(param: LlmToolParam): z.ZodType {
-    let schema: z.ZodType;
-    if (typeof param.type === "string") {
-      switch (param.type) {
-        case "string":
-          schema = z.string();
-          break;
-        case "number":
-          schema = z.number();
-          break;
-        case "boolean":
-          schema = z.boolean();
-          break;
-        default:
-          throw new Error(
-            `Unsupported primitive parameter type "${param.type}" for "${param.name}".`,
-          );
-      }
-    } else {
-      schema = param.type;
+  register(tool: ToolDefinition<any, any, TContext> | DefinedTool<any, any, TContext>): () => void {
+    const definition: ToolDefinition<any, any, TContext> = isDefinedTool<TContext>(tool)
+      ? materializeDefinedTool<TContext>(tool, tool.name ?? "")
+      : (tool as ToolDefinition<any, any, TContext>);
+    if (Object.hasOwn(this.tools, definition.name) || this.runtimeTools.has(definition.name)) {
+      throw new Error(`Duplicate LLM tool name "${definition.name}".`);
     }
-
-    return param.description === undefined ? schema : schema.describe(param.description);
-  }
-
-  convertToolParamsToJsonSchema(toolParams: LlmToolDefinition["parameters"]) {
-    const shape: Record<string, z.ZodType> = Object.create(null);
-
-    for (const p of Object.values(toolParams ?? {})) {
-      shape[p.name] = this.toZodParamSchema(p);
-    }
-
-    const jsonSchema = z.toJSONSchema(z.strictObject(shape), {
-      io: "input",
-      target: "draft-7",
-    }) as Record<string, unknown>;
-    delete jsonSchema.$schema;
-
-    return jsonSchema as {
-      type: "object";
-      properties: Record<string, JSONSchema>;
-      required?: string[];
-      additionalProperties: false;
+    this.runtimeTools.set(definition.name, definition);
+    return () => {
+      this.runtimeTools.delete(definition.name);
     };
   }
 
-  getToolsWithJsonSchemaParams() {
-    return this.container.map((t) => ({
-      ...t,
-      parameters: this.convertToolParamsToJsonSchema(t.parameters),
-    }));
-  }
-
-  getOpenAiTools() {
-    const result: ChatCompletionFunctionTool[] = [];
-    for (const tool of this.container) {
-      const t: ChatCompletionFunctionTool = {
-        type: "function",
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: this.convertToolParamsToJsonSchema(tool.parameters),
-        },
-      };
-      result.push(t);
-    }
-
-    return result;
+  /** Returns all registered server-side `ToolDefinition`s (discovered + programmatic). */
+  getToolDefinitions(): readonly ToolDefinition<any, any, TContext>[] {
+    const discovered = Object.values(this.tools).map(
+      (entry) => entry.definition as ToolDefinition<any, any, TContext>,
+    );
+    return [...discovered, ...this.runtimeTools.values()];
   }
 
   /**
-   * Executes a registered LLM tool by name with the provided parameters.
-   *
-   * This method handles parameter mapping and injection, then invokes the
-   * underlying tool handler method. It supports both LLM-provided parameters
-   * and additional injected parameters (e.g., for passing request context).
-   *
-   * @param name - The name of the tool to execute
-   * @param params - Parameters from the LLM function call, keyed by parameter name
-   * @param inject - Optional additional parameters to inject by index position
-   * @returns The result from executing the tool handler
-   *
-   * @throws {Error} If the tool name is not found
-   * @throws {Error} If a parameter name doesn't match any defined parameter
-   *
-   * @example
-   * ```typescript
-   * // Basic usage
-   * const weather = await this.llmToolsService.callTool(
-   *   'WeatherService_getWeather',
-   *   { location: 'San Francisco, CA', units: 'celsius' }
-   * );
-   *
-   * // With injected parameters (e.g., request context)
-   * const result = await this.llmToolsService.callTool(
-   *   'UserService_getCurrentUser',
-   *   {},
-   *   { 0: request.user } // Inject user at parameter index 0
-   * );
-   * ```
+   * Resolves the active tool set for a turn/session, applying tag filtering and
+   * all configured `ToolPlugin.resolveTools` hooks.
    */
-  callTool(name: string, params: Record<string, unknown>, inject?: Record<number, unknown>) {
-    const tool = Object.hasOwn(this.tools, name) ? this.tools[name] : undefined;
+  async resolve(options: ResolveToolsOptions<TContext> = {}): Promise<ResolvedToolkit<TContext>> {
+    const context = options.context as TContext;
+    const signal = options.signal ?? NEVER_ABORTED_SIGNAL;
+    signal.throwIfAborted();
+
+    let current: readonly ToolDefinition<any, any, TContext>[] = this.getToolDefinitions();
+    if (options.tags && options.tags.length > 0) {
+      current = current.filter((tool) => matchesToolTags(tool.tags, options.tags!));
+    }
+
+    for (const plugin of this.resolvePlugins()) {
+      if (!plugin.resolveTools) continue;
+      signal.throwIfAborted();
+      current = await plugin.resolveTools(current, { context, signal });
+    }
+
+    const deduped: ToolDefinition<any, any, TContext>[] = [];
+    const seen = new Set<string>();
+    for (const tool of current) {
+      if (seen.has(tool.name)) continue;
+      seen.add(tool.name);
+      deduped.push(tool);
+    }
+
+    const frozenTools = Object.freeze(deduped);
+
+    return Object.freeze({
+      tools: frozenTools,
+      context,
+      execute: <TResult = unknown>(
+        request: Omit<ToolExecuteRequest<TContext>, "context"> & { readonly context?: TContext },
+      ): Promise<TResult> =>
+        this.executeInScope<TResult>(frozenTools, {
+          ...request,
+          context: request.context !== undefined ? request.context : context,
+        }),
+    });
+  }
+
+  /** Executes a tool against the global registered tool catalog. */
+  execute<TResult = unknown>(request: ToolExecuteRequest<TContext>): Promise<TResult> {
+    return this.executeInScope<TResult>(this.getToolDefinitions(), request);
+  }
+
+  /**
+   * Convenience shorthand for `execute({ name, arguments: params, context })`.
+   * Validates parameters with Zod and runs the full interceptor/plugin pipeline.
+   */
+  callTool<TResult = unknown>(
+    name: string,
+    params: string | Record<string, unknown>,
+    context?: TContext,
+  ): Promise<TResult> {
+    return this.execute<TResult>({ name, arguments: params, context });
+  }
+
+  /** Returns legacy container definitions (preserved for backward compatibility). */
+  getTools(): LlmToolDefinition[] {
+    return [...this.container];
+  }
+
+  convertToolParamsToJsonSchema(toolParams: LlmToolDefinition["parameters"]): JsonSchemaObject {
+    return zodToJsonSchema(buildParamsZodObject(toolParams ?? {}), "input");
+  }
+
+  getToolsWithJsonSchemaParams() {
+    return this.getToolDefinitions().map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.inputSchema,
+    }));
+  }
+
+  /**
+   * @deprecated Prefer tree-shakable `toOpenAITools(tools)` from `"nestjs-llm-tools/adapters/openai"`.
+   */
+  getOpenAiTools(): OpenAIFunctionTool[] {
+    return toOpenAITools(this.getToolDefinitions());
+  }
+
+  private async executeInScope<TResult>(
+    scopeTools: readonly ToolDefinition<any, any, TContext>[],
+    request: ToolExecuteRequest<TContext>,
+  ): Promise<TResult> {
+    const context = request.context as TContext;
+    const signal = request.signal ?? NEVER_ABORTED_SIGNAL;
+
+    let tool = scopeTools.find((candidate) => candidate.name === request.name);
     if (!tool) {
-      throw new Error(`No llm tool with name "${name}" found.`);
-    }
-    const preppedParams: unknown[] = new Array(tool.handlerParamLen);
-    for (const paramKey in params) {
-      const paramIndex = Object.hasOwn(tool.parameters, paramKey)
-        ? tool.parameters[paramKey]?.paramIndex
-        : undefined;
-      if (paramIndex == null) {
-        throw new Error(
-          `Unable to inject param with name "${paramKey}" for tool "${name}": No definition found.`,
-        );
-      }
-      preppedParams[paramIndex] = params[paramKey];
-    }
-
-    if (inject) {
-      for (const i in inject) {
-        preppedParams[i] = inject[i];
+      for (const plugin of this.resolvePlugins()) {
+        if (!plugin.resolveMissingTool) continue;
+        const matched = plugin.resolveMissingTool(request.name, scopeTools, { context });
+        if (matched) {
+          tool = matched;
+          break;
+        }
       }
     }
 
-    return tool.handler.apply(tool.instance, preppedParams);
+    if (!tool) {
+      throw new ToolNotFoundError(request.name);
+    }
+
+    // Parse eagerly so interceptors see a plain object in `ctx.args`,
+    // but defer parse errors into the pipeline so `formatErrors()` can catch them.
+    let initialArgs: unknown = request.arguments;
+    let deferredParseError: unknown;
+    try {
+      initialArgs = parseToolCallArguments(request.arguments, tool.name);
+    } catch (error) {
+      deferredParseError = error;
+    }
+
+    const globalInterceptors = this.resolveGlobalInterceptors();
+    const localInterceptors = (tool.interceptors ?? []).map((entry) =>
+      this.resolveInterceptorFn(entry),
+    );
+    const allInterceptors = [...globalInterceptors, ...localInterceptors];
+
+    const execContext: ToolExecutionContext<TContext> = {
+      tool,
+      args: initialArgs,
+      context,
+      signal,
+      ...(request.callId !== undefined ? { callId: request.callId } : {}),
+      ...(request.name !== tool.name ? { requestedName: request.name } : {}),
+      getClass: () => tool.source?.target,
+      getHandler: () => tool.source?.handler,
+    };
+
+    const targetTool = tool;
+    const meta: ToolCallMeta = {
+      ...(request.callId !== undefined ? { callId: request.callId } : {}),
+      toolName: targetTool.name,
+      signal,
+    };
+
+    const result = await runInterceptorPipeline(allInterceptors, execContext, async (args) => {
+      if (deferredParseError !== undefined) {
+        throw deferredParseError;
+      }
+      if (signal.aborted) {
+        throw new ToolAbortedError(targetTool.name, signal.reason);
+      }
+
+      const validatedArgs = await targetTool.inputValidator.parse(args);
+
+      if (signal.aborted) {
+        throw new ToolAbortedError(targetTool.name, signal.reason);
+      }
+
+      let rawResult: unknown;
+      if (request.inject && Object.hasOwn(this.tools, targetTool.name)) {
+        const mapped = this.tools[targetTool.name]!;
+        const prepped: unknown[] = new Array(mapped.handlerParamLen);
+        const record = validatedArgs as Record<string, unknown>;
+        for (const [paramName, paramDef] of Object.entries(mapped.parameters)) {
+          prepped[paramDef.paramIndex] = record[paramName];
+        }
+        for (const [indexKey, value] of Object.entries(request.inject)) {
+          prepped[Number.parseInt(indexKey, 10)] = value;
+        }
+        rawResult = await mapped.handler.apply(mapped.instance, prepped);
+      } else {
+        rawResult = await targetTool.execute(validatedArgs, context, meta);
+      }
+
+      return targetTool.outputValidator ? targetTool.outputValidator.parse(rawResult) : rawResult;
+    });
+
+    return result as TResult;
+  }
+
+  private resolvePlugins(): ToolPlugin<TContext>[] {
+    const plugins: ToolPlugin<TContext>[] = [];
+    for (const entry of this.useEntries) {
+      const resolved = this.resolveUseEntry(entry);
+      if (isPluginObject<TContext>(resolved)) {
+        plugins.push(resolved);
+      }
+    }
+    return plugins;
+  }
+
+  private resolveGlobalInterceptors(): ToolInterceptorFn<TContext>[] {
+    const fns: ToolInterceptorFn<TContext>[] = [];
+    for (const entry of this.useEntries) {
+      const resolved = this.resolveUseEntry(entry);
+      if (typeof resolved === "function") {
+        fns.push(resolved);
+      } else if (resolved && typeof resolved.intercept === "function") {
+        fns.push(resolved.intercept.bind(resolved));
+      }
+    }
+    return fns;
+  }
+
+  private resolveInterceptorFn(entry: ToolInterceptorEntry<TContext>): ToolInterceptorFn<TContext> {
+    const resolved = this.resolveUseEntry(entry);
+    if (typeof resolved === "function") {
+      return resolved;
+    }
+    if (resolved && typeof resolved.intercept === "function") {
+      return resolved.intercept.bind(resolved);
+    }
+    throw new Error("Invalid ToolInterceptor entry.");
+  }
+
+  private resolveUseEntry(
+    entry: ToolUseEntry<TContext>,
+  ): ToolInterceptorFn<TContext> | ToolInterceptor<TContext> | ToolPlugin<TContext> {
+    if (isClassToken<TContext>(entry)) {
+      if (this.moduleRef) {
+        try {
+          return this.moduleRef.get(entry, { strict: false });
+        } catch {
+          // Fall through for zero-arg classes not explicitly listed in providers.
+        }
+      }
+      if (entry.length === 0) {
+        return new entry();
+      }
+      throw new Error(
+        `Unable to resolve "${entry.name}" from NestJS DI. Register it in your module's providers or pass it to LlmToolsModule.forRoot({ providers: [${entry.name}] }).`,
+      );
+    }
+    return entry as ToolInterceptorFn<TContext> | ToolInterceptor<TContext> | ToolPlugin<TContext>;
   }
 }

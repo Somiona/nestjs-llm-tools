@@ -1,10 +1,84 @@
 import { SetMetadata } from "@nestjs/common";
-import { TOOLS_METAKEY, TOOL_PARAM_METAKEY } from "./constants";
-import { getParamName } from "./utils";
-import type { LlmToolParam, ToolParamOptions } from "./types";
+import type { z } from "zod";
+import {
+  TOOL_CONTEXT_METAKEY,
+  TOOL_INTERCEPTORS_METAKEY,
+  TOOL_PARAM_METAKEY,
+  TOOL_SIGNAL_METAKEY,
+  TOOLS_METAKEY,
+} from "./core/constants";
+import { defineTool, EMPTY_INPUT_SCHEMA, type DefineToolSpec } from "./core/define-tool";
+import type {
+  Awaitable,
+  DefinedTool,
+  LlmToolOptions,
+  LlmToolParam,
+  ToolCallMeta,
+  ToolInterceptorEntry,
+  ToolInterceptorFn,
+  ToolParamOptions,
+  ToolPlugin,
+} from "./core/types";
+import { getParamName } from "./utils/get-param-name";
 
-export const LlmTool = (description: string): MethodDecorator => {
-  const setMeta = SetMetadata(TOOLS_METAKEY, { description });
+// Excludes `undefined` on `propertyKey` so LSP rejects putting param decorators on constructors.
+type MethodParamDecorator = (
+  target: object,
+  propertyKey: string | symbol,
+  parameterIndex: number,
+) => void;
+
+type TypedMethodDecorator<TConstraint extends (...args: any[]) => any> = <T extends TConstraint>(
+  target: object,
+  propertyKey: string | symbol,
+  descriptor: TypedPropertyDescriptor<T>,
+) => TypedPropertyDescriptor<T> | void;
+
+/**
+ * Overloads for `@LlmTool()`:
+ * - String shorthand or options without `input` -> parameter-decorator mode (`@ToolParam`).
+ * - Options with `input` schema -> whole-object mode with compile-time signature checking.
+ * - Options with `output` schema -> also checks the method return type in both modes.
+ */
+export interface LlmToolDecoratorFactory {
+  (description: string): TypedMethodDecorator<(...args: any[]) => any>;
+  <I extends z.ZodType<Record<string, unknown>>, O extends z.ZodType, Self = unknown>(
+    options: LlmToolOptions<Self> & { readonly input: I; readonly output: O },
+  ): TypedMethodDecorator<
+    (input: z.output<I>, context: any, meta: ToolCallMeta) => Awaitable<z.input<O>>
+  >;
+  <I extends z.ZodType<Record<string, unknown>>, Self = unknown>(
+    options: LlmToolOptions<Self> & { readonly input: I; readonly output?: undefined },
+  ): TypedMethodDecorator<
+    (input: z.output<I>, context: any, meta: ToolCallMeta) => Awaitable<unknown>
+  >;
+  <O extends z.ZodType, Self = unknown>(
+    options: LlmToolOptions<Self> & { readonly input?: never; readonly output: O },
+  ): TypedMethodDecorator<(...args: any[]) => Awaitable<z.input<O>>>;
+  <Self = unknown>(
+    options: LlmToolOptions<Self> & { readonly input?: never },
+  ): TypedMethodDecorator<(...args: any[]) => any>;
+}
+
+/**
+ * Marks a NestJS service or controller method as an LLM tool.
+ *
+ * @example
+ * ```ts
+ * @LlmTool("Get current weather")
+ * getWeather(@ToolParam("City name") city: string) { ... }
+ * ```
+ */
+export const LlmTool: LlmToolDecoratorFactory = ((
+  descriptionOrOptions: string | LlmToolOptions,
+): MethodDecorator => {
+  const options: LlmToolOptions =
+    typeof descriptionOrOptions === "string"
+      ? { description: descriptionOrOptions }
+      : { ...descriptionOrOptions };
+
+  const setMeta = SetMetadata(TOOLS_METAKEY, options);
+
   return (target, propertyKey, descriptor) => {
     if (typeof descriptor.value !== "function") {
       throw new Error(`@LlmTool can only be applied to methods (${String(propertyKey)}).`);
@@ -14,7 +88,7 @@ export const LlmTool = (description: string): MethodDecorator => {
     }
     return setMeta(target, propertyKey, descriptor);
   };
-};
+}) as LlmToolDecoratorFactory;
 
 type PRIMITIVES = "string" | "number" | "boolean";
 const PRIMITIVE_TYPE_MAP: Map<object, PRIMITIVES> = new Map();
@@ -22,7 +96,13 @@ PRIMITIVE_TYPE_MAP.set(String, "string");
 PRIMITIVE_TYPE_MAP.set(Number, "number");
 PRIMITIVE_TYPE_MAP.set(Boolean, "boolean");
 
-export const ToolParam = (option?: ToolParamOptions) => {
+/**
+ * Marks a method parameter as a tool input field.
+ * Accepts a description shorthand (`@ToolParam("City name")`) or full options.
+ */
+export const ToolParam = (option?: ToolParamOptions): MethodParamDecorator => {
+  const normalized = typeof option === "string" ? { description: option } : option;
+
   return function (target: object, propertyKey: string | symbol, parameterIndex: number) {
     if (propertyKey === undefined) {
       throw new Error("@ToolParam can only be applied to method parameters.");
@@ -39,16 +119,14 @@ export const ToolParam = (option?: ToolParamOptions) => {
       );
     }
 
-    // Try to infer the name using TypeScript if not provided
-    const name = option?.name ?? getParamName(target, propertyKey.toString(), parameterIndex);
+    const name = normalized?.name ?? getParamName(target, propertyKey.toString(), parameterIndex);
     if (!name) {
       throw new Error(
         `Cannot infer parameter name. Please specify the 'name' option in ToolParam for ${target}.${propertyKey.toString()}[${parameterIndex}].`,
       );
     }
 
-    // Try to infer the type using reflect-metadata if not provided
-    let type: LlmToolParam["type"] | undefined = option?.type;
+    let type: LlmToolParam["type"] | undefined = normalized?.type;
     if (type == null) {
       const designTypes = Reflect.getMetadata("design:paramtypes", target, propertyKey) as
         | unknown[]
@@ -69,7 +147,8 @@ export const ToolParam = (option?: ToolParamOptions) => {
     }
 
     const resolvedParam: LlmToolParam = {
-      ...(option?.description !== undefined ? { description: option.description } : {}),
+      ...(normalized?.description !== undefined ? { description: normalized.description } : {}),
+      ...(typeof type === "string" && normalized?.optional ? { optional: true } : {}),
       name,
       type,
     };
@@ -82,3 +161,127 @@ export const ToolParam = (option?: ToolParamOptions) => {
     );
   };
 };
+
+/** Injects the caller's execution context (`context`) into this parameter position. */
+export const ToolContext = (): MethodParamDecorator => {
+  return function (target: object, propertyKey: string | symbol, parameterIndex: number) {
+    if (propertyKey === undefined) {
+      throw new Error("@ToolContext can only be applied to method parameters.");
+    }
+    const existing = Reflect.getOwnMetadata(TOOL_CONTEXT_METAKEY, target, propertyKey) as
+      | number
+      | undefined;
+    if (existing !== undefined) {
+      throw new Error(`Duplicate @ToolContext declaration on "${String(propertyKey)}".`);
+    }
+    Reflect.defineMetadata(TOOL_CONTEXT_METAKEY, parameterIndex, target, propertyKey);
+  };
+};
+
+/** Injects the cooperative `AbortSignal` for this tool call into this parameter position. */
+export const ToolSignal = (): MethodParamDecorator => {
+  return function (target: object, propertyKey: string | symbol, parameterIndex: number) {
+    if (propertyKey === undefined) {
+      throw new Error("@ToolSignal can only be applied to method parameters.");
+    }
+    const existing = Reflect.getOwnMetadata(TOOL_SIGNAL_METAKEY, target, propertyKey) as
+      | number
+      | undefined;
+    if (existing !== undefined) {
+      throw new Error(`Duplicate @ToolSignal declaration on "${String(propertyKey)}".`);
+    }
+    Reflect.defineMetadata(TOOL_SIGNAL_METAKEY, parameterIndex, target, propertyKey);
+  };
+};
+
+/**
+ * Attach one or more `ToolInterceptor` classes or functions to a provider class,
+ * an `@LlmTool` method, or a `defineTool()` class property.
+ */
+export function UseToolInterceptors(
+  ...interceptors: readonly ToolInterceptorEntry<any>[]
+): ClassDecorator & MethodDecorator & PropertyDecorator {
+  return (target: object, propertyKey?: string | symbol, descriptor?: PropertyDescriptor) => {
+    if (propertyKey === undefined) {
+      const existing =
+        (Reflect.getOwnMetadata(TOOL_INTERCEPTORS_METAKEY, target) as
+          | ToolInterceptorEntry[]
+          | undefined) ?? [];
+      Reflect.defineMetadata(TOOL_INTERCEPTORS_METAKEY, [...existing, ...interceptors], target);
+      return;
+    }
+
+    if (descriptor && typeof descriptor.value === "function") {
+      const existing =
+        (Reflect.getOwnMetadata(TOOL_INTERCEPTORS_METAKEY, descriptor.value) as
+          | ToolInterceptorEntry[]
+          | undefined) ?? [];
+      Reflect.defineMetadata(
+        TOOL_INTERCEPTORS_METAKEY,
+        [...existing, ...interceptors],
+        descriptor.value,
+      );
+      return;
+    }
+
+    const existing =
+      (Reflect.getOwnMetadata(TOOL_INTERCEPTORS_METAKEY, target, propertyKey) as
+        | ToolInterceptorEntry[]
+        | undefined) ?? [];
+    Reflect.defineMetadata(
+      TOOL_INTERCEPTORS_METAKEY,
+      [...existing, ...interceptors],
+      target,
+      propertyKey,
+    );
+  };
+}
+
+/**
+ * Creates app-scoped helpers pre-bound to `TContext` (similar to tRPC's `initTRPC.context<C>()`),
+ * so tools, interceptors, and plugins infer your context type automatically.
+ *
+ * @example
+ * ```ts
+ * export const { defineTool, defineInterceptor, LlmTool } = createToolKit<AppContext>();
+ * ```
+ */
+export function createToolKit<TContext>() {
+  return {
+    defineTool<
+      TInputSchema extends z.ZodType = typeof EMPTY_INPUT_SCHEMA,
+      TOutputSchema extends z.ZodType | undefined = undefined,
+    >(
+      spec: DefineToolSpec<TInputSchema, TOutputSchema, TContext>,
+    ): DefinedTool<
+      z.output<TInputSchema>,
+      TOutputSchema extends z.ZodType ? z.output<TOutputSchema> : unknown,
+      TContext
+    > {
+      return defineTool<TInputSchema, TOutputSchema, TContext>(spec);
+    },
+    defineInterceptor(fn: ToolInterceptorFn<TContext>): ToolInterceptorFn<TContext> {
+      return fn;
+    },
+    definePlugin(plugin: ToolPlugin<TContext>): ToolPlugin<TContext> {
+      return plugin;
+    },
+    LlmTool: LlmTool as {
+      (description: string): MethodDecorator;
+      <I extends z.ZodType<Record<string, unknown>>, O extends z.ZodType, Self = unknown>(
+        options: LlmToolOptions<Self> & { readonly input: I; readonly output: O },
+      ): TypedMethodDecorator<
+        (input: z.output<I>, context: TContext, meta: ToolCallMeta) => Awaitable<z.input<O>>
+      >;
+      <I extends z.ZodType<Record<string, unknown>>, Self = unknown>(
+        options: LlmToolOptions<Self> & { readonly input: I; readonly output?: undefined },
+      ): TypedMethodDecorator<
+        (input: z.output<I>, context: TContext, meta: ToolCallMeta) => Awaitable<unknown>
+      >;
+      <O extends z.ZodType, Self = unknown>(
+        options: LlmToolOptions<Self> & { readonly input?: never; readonly output: O },
+      ): TypedMethodDecorator<(...args: any[]) => Awaitable<z.input<O>>>;
+      <Self = unknown>(options: LlmToolOptions<Self> & { readonly input?: never }): MethodDecorator;
+    },
+  };
+}

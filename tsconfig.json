@@ -33,5 +33,6 @@
     "paths": {
       "@/*": ["./lib/*"]
     }
-  }
+  },
+  "exclude": ["dist", "coverage", "node_modules"]
 }
