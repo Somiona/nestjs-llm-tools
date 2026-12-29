@@ -5,7 +5,7 @@ import {
   MODULE_CONFIG_TOKEN,
   TOOL_CONTAINER_TOKEN,
   TOOL_USE_ITEMS_TOKEN,
-} from "./core/constants";
+} from "./core/symbols";
 import type { ToolUseEntry } from "./core/types";
 import { LlmToolsLoader } from "./llm-tools.loader";
 import { LlmToolsService } from "./llm-tools.service";

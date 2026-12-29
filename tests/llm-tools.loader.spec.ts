@@ -3,11 +3,7 @@ import type { INestApplication } from "@nestjs/common";
 import { DiscoveryModule } from "@nestjs/core";
 import { Test, TestingModule } from "@nestjs/testing";
 import z from "zod";
-import {
-  MAPPED_TOOLS_TOKEN,
-  MODULE_CONFIG_TOKEN,
-  TOOL_CONTAINER_TOKEN,
-} from "../lib/core/constants";
+import { MAPPED_TOOLS_TOKEN, MODULE_CONFIG_TOKEN, TOOL_CONTAINER_TOKEN } from "../lib/core/symbols";
 import type { LlmToolDefinition } from "../lib/core/types";
 import { LlmTool, ToolParam } from "../lib/decorators";
 import { LlmToolsLoader } from "../lib/llm-tools.loader";

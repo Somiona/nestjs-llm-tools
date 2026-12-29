@@ -1,5 +1,7 @@
 import { Inject, Injectable, Scope, type OnModuleInit, type Type } from "@nestjs/common";
 import { DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
+import { isDefinedTool, materializeDefinedTool } from "./core/define-tool";
+import { buildParamsZodObject, createZodSchemaAdapter, normalizeAnnotations } from "./core/schema";
 import {
   MAPPED_TOOLS_TOKEN,
   MODULE_CONFIG_TOKEN,
@@ -9,9 +11,7 @@ import {
   TOOL_PARAM_METAKEY,
   TOOL_SIGNAL_METAKEY,
   TOOLS_METAKEY,
-} from "./core/constants";
-import { isDefinedTool, materializeDefinedTool } from "./core/define-tool";
-import { buildParamsZodObject, createZodSchemaAdapter, normalizeAnnotations } from "./core/schema";
+} from "./core/symbols";
 import type {
   AnyToolDefinition,
   LlmToolDefinition,
@@ -21,11 +21,27 @@ import type {
   MappedToolParam,
   ToolCallMeta,
   ToolInterceptorEntry,
+  ToolSchemaAdapter,
 } from "./core/types";
 import { validateToolTag } from "./utils/tags";
 import type { LlmToolsModuleOptions } from "./llm-tools.module";
 
 const FORBIDDEN_PARAM_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+
+interface ResolvedMethodContext {
+  readonly name: string;
+  readonly description: string;
+  readonly tags: readonly string[];
+  readonly options: LlmToolOptions;
+  readonly providerClass: Type<unknown>;
+  readonly instance: object;
+  readonly methodName: string;
+  readonly protoMethod: (...args: any[]) => unknown;
+  readonly handler: (...args: any[]) => unknown;
+  readonly handlerParamLen: number;
+  readonly interceptors: readonly ToolInterceptorEntry<never>[];
+  readonly outputValidator?: ToolSchemaAdapter<unknown, never>;
+}
 
 @Injectable()
 export class LlmToolsLoader implements OnModuleInit {
@@ -136,9 +152,8 @@ export class LlmToolsLoader implements OnModuleInit {
   }
 
   /**
-   * Compiles a single `@LlmTool`-decorated method into a `ToolDefinition`, supporting both
-   * whole-input Zod schema mode (`options.input`) and positional `@ToolParam` / `@ToolContext` /
-   * `@ToolSignal` parameter injection mode.
+   * Resolves shared metadata for an `@LlmTool` method and dispatches to either whole-input
+   * Zod schema compilation or positional `@ToolParam` / `@ToolContext` / `@ToolSignal` compilation.
    */
   private registerMethodTool(args: {
     providerName: string;
@@ -205,6 +220,21 @@ export class LlmToolsLoader implements OnModuleInit {
       ? createZodSchemaAdapter(options.output, name, "output")
       : undefined;
 
+    const ctx: ResolvedMethodContext = {
+      name,
+      description,
+      tags,
+      options,
+      providerClass,
+      instance,
+      methodName,
+      protoMethod,
+      handler,
+      handlerParamLen,
+      interceptors,
+      ...(outputValidator ? { outputValidator } : {}),
+    };
+
     if (options.input) {
       if (
         Object.keys(params).length > 0 ||
@@ -215,29 +245,55 @@ export class LlmToolsLoader implements OnModuleInit {
           `Whole-input tool "${name}" cannot be combined with @ToolParam, @ToolContext, or @ToolSignal.`,
         );
       }
-
-      const inputValidator = createZodSchemaAdapter(options.input, name, "input");
-      const definition: AnyToolDefinition = Object.freeze({
-        name,
-        description,
-        ...(options.summary !== undefined ? { summary: options.summary } : {}),
-        tags,
-        annotations: normalizeAnnotations(options.annotations),
-        inputSchema: inputValidator.jsonSchema,
-        ...(outputValidator ? { outputSchema: outputValidator.jsonSchema } : {}),
-        inputValidator,
-        ...(outputValidator ? { outputValidator } : {}),
-        source: { target: providerClass, handler: protoMethod, propertyKey: methodName },
-        ...(interceptors.length > 0 ? { interceptors } : {}),
-        ...(options.meta ? { meta: options.meta } : {}),
-        execute: (input: unknown, context: unknown, meta: ToolCallMeta) =>
-          Reflect.apply(handler, instance, [input, context, meta]),
-      });
-
+      const definition = this.buildWholeInputDefinition(ctx, options.input);
       this.storeTool(definition, {}, instance, handler, handlerParamLen);
       return;
     }
 
+    const { definition, argLength, mappedParams } = this.buildParamDecoratedDefinition(
+      ctx,
+      params,
+      contextIndex,
+      signalIndex,
+    );
+    this.storeTool(definition, params, instance, handler, argLength, mappedParams);
+  }
+
+  /** Builds a `ToolDefinition` for an `@LlmTool({ input })` whole-object method. */
+  private buildWholeInputDefinition(
+    ctx: ResolvedMethodContext,
+    inputSchema: NonNullable<LlmToolOptions["input"]>,
+  ): AnyToolDefinition {
+    const inputValidator = createZodSchemaAdapter(inputSchema, ctx.name, "input");
+    return Object.freeze({
+      name: ctx.name,
+      description: ctx.description,
+      ...(ctx.options.summary !== undefined ? { summary: ctx.options.summary } : {}),
+      tags: ctx.tags,
+      annotations: normalizeAnnotations(ctx.options.annotations),
+      inputSchema: inputValidator.jsonSchema,
+      ...(ctx.outputValidator ? { outputSchema: ctx.outputValidator.jsonSchema } : {}),
+      inputValidator,
+      ...(ctx.outputValidator ? { outputValidator: ctx.outputValidator } : {}),
+      source: { target: ctx.providerClass, handler: ctx.protoMethod, propertyKey: ctx.methodName },
+      ...(ctx.interceptors.length > 0 ? { interceptors: ctx.interceptors } : {}),
+      ...(ctx.options.meta ? { meta: ctx.options.meta } : {}),
+      execute: (input: unknown, context: unknown, meta: ToolCallMeta) =>
+        Reflect.apply(ctx.handler, ctx.instance, [input, context, meta]),
+    });
+  }
+
+  /** Builds a `ToolDefinition` for a positional `@ToolParam` / `@ToolContext` / `@ToolSignal` method. */
+  private buildParamDecoratedDefinition(
+    ctx: ResolvedMethodContext,
+    params: Record<number, LlmToolParam>,
+    contextIndex: number | undefined,
+    signalIndex: number | undefined,
+  ): {
+    definition: AnyToolDefinition;
+    argLength: number;
+    mappedParams: Record<string, MappedToolParam>;
+  } {
     const mappedParams: Record<string, MappedToolParam> = Object.create(null);
     const paramIndices = new Set<number>();
 
@@ -248,7 +304,7 @@ export class LlmToolsLoader implements OnModuleInit {
         FORBIDDEN_PARAM_NAMES.has(param.name) ||
         Object.hasOwn(mappedParams, param.name)
       ) {
-        throw new Error(`Invalid or duplicate parameter "${param.name}" in tool "${name}".`);
+        throw new Error(`Invalid or duplicate parameter "${param.name}" in tool "${ctx.name}".`);
       }
       paramIndices.add(paramIndex);
       mappedParams[param.name] = { ...param, paramIndex };
@@ -256,7 +312,7 @@ export class LlmToolsLoader implements OnModuleInit {
 
     if (contextIndex !== undefined && paramIndices.has(contextIndex)) {
       throw new Error(
-        `Parameter index ${contextIndex} of tool "${name}" cannot have both @ToolParam and @ToolContext.`,
+        `Parameter index ${contextIndex} of tool "${ctx.name}" cannot have both @ToolParam and @ToolContext.`,
       );
     }
     if (
@@ -264,31 +320,31 @@ export class LlmToolsLoader implements OnModuleInit {
       (paramIndices.has(signalIndex) || signalIndex === contextIndex)
     ) {
       throw new Error(
-        `Parameter index ${signalIndex} of tool "${name}" conflicts with another parameter decorator.`,
+        `Parameter index ${signalIndex} of tool "${ctx.name}" conflicts with another parameter decorator.`,
       );
     }
 
-    const inputValidator = createZodSchemaAdapter(buildParamsZodObject(params), name, "input");
+    const inputValidator = createZodSchemaAdapter(buildParamsZodObject(params), ctx.name, "input");
     const argLength = Math.max(
-      handlerParamLen,
+      ctx.handlerParamLen,
       contextIndex !== undefined ? contextIndex + 1 : 0,
       signalIndex !== undefined ? signalIndex + 1 : 0,
       ...Array.from(paramIndices, (idx) => idx + 1),
     );
 
     const definition: AnyToolDefinition = Object.freeze({
-      name,
-      description,
-      ...(options.summary !== undefined ? { summary: options.summary } : {}),
-      tags,
-      annotations: normalizeAnnotations(options.annotations),
+      name: ctx.name,
+      description: ctx.description,
+      ...(ctx.options.summary !== undefined ? { summary: ctx.options.summary } : {}),
+      tags: ctx.tags,
+      annotations: normalizeAnnotations(ctx.options.annotations),
       inputSchema: inputValidator.jsonSchema,
-      ...(outputValidator ? { outputSchema: outputValidator.jsonSchema } : {}),
+      ...(ctx.outputValidator ? { outputSchema: ctx.outputValidator.jsonSchema } : {}),
       inputValidator,
-      ...(outputValidator ? { outputValidator } : {}),
-      source: { target: providerClass, handler: protoMethod, propertyKey: methodName },
-      ...(interceptors.length > 0 ? { interceptors } : {}),
-      ...(options.meta ? { meta: options.meta } : {}),
+      ...(ctx.outputValidator ? { outputValidator: ctx.outputValidator } : {}),
+      source: { target: ctx.providerClass, handler: ctx.protoMethod, propertyKey: ctx.methodName },
+      ...(ctx.interceptors.length > 0 ? { interceptors: ctx.interceptors } : {}),
+      ...(ctx.options.meta ? { meta: ctx.options.meta } : {}),
       execute: (input: Record<string, unknown>, context: unknown, meta: ToolCallMeta) => {
         const callArgs: unknown[] = new Array(argLength);
         for (const [paramName, paramDef] of Object.entries(mappedParams)) {
@@ -300,11 +356,11 @@ export class LlmToolsLoader implements OnModuleInit {
         if (signalIndex !== undefined) {
           callArgs[signalIndex] = meta.signal;
         }
-        return Reflect.apply(handler, instance, callArgs);
+        return Reflect.apply(ctx.handler, ctx.instance, callArgs);
       },
     });
 
-    this.storeTool(definition, params, instance, handler, argLength, mappedParams);
+    return { definition, argLength, mappedParams };
   }
 
   /** Registers a compiled tool into both the mapped lookup table and legacy container array. */

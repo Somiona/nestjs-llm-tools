@@ -1,19 +1,17 @@
 import { z } from "zod";
 import { validateToolTag } from "../utils/tags";
-import { DEFINED_TOOL_SYMBOL } from "./constants";
 import { createZodSchemaAdapter, normalizeAnnotations } from "./schema";
+import { DEFINED_TOOL_SYMBOL } from "./symbols";
 import type {
   AnyDefinedTool,
   AnyToolDefinition,
   Awaitable,
-  ContextKey,
   DefinedTool,
   NestToolSource,
   ToolAnnotations,
   ToolCallMeta,
   ToolInterceptorEntry,
   ToolMeta,
-  TypedStateMap,
 } from "./types";
 
 export const EMPTY_INPUT_SCHEMA: z.ZodObject<
@@ -154,28 +152,4 @@ export function materializeDefinedTool<TContext = unknown>(
     ...(defined.meta ? { meta: defined.meta } : {}),
     execute: defined.execute,
   });
-}
-
-/** Creates a typed symbol key for sharing values cleanly inside `TypedStateMap` or `tool.meta`. */
-export function createContextKey<T>(description: string): ContextKey<T> {
-  return Symbol(description) as ContextKey<T>;
-}
-
-export function createTypedStateMap(): TypedStateMap {
-  const store = new Map<symbol, unknown>();
-  return {
-    get<T>(key: ContextKey<T>): T | undefined {
-      return store.get(key) as T | undefined;
-    },
-    set<T>(key: ContextKey<T>, value: T) {
-      store.set(key, value);
-      return this;
-    },
-    has<T>(key: ContextKey<T>): boolean {
-      return store.has(key);
-    },
-    delete<T>(key: ContextKey<T>): boolean {
-      return store.delete(key);
-    },
-  };
 }

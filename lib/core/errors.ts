@@ -1,8 +1,7 @@
 import type { z } from "zod";
+import { ERROR_KIND_SYMBOL } from "./symbols";
 
 export type ToolValidationPhase = "input" | "output";
-
-const ERROR_KIND_SYMBOL: unique symbol = Symbol.for("nestjs-llm-tools:error-kind");
 
 function isErrorKind(
   ctor: abstract new (...args: any[]) => Error,

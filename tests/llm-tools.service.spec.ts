@@ -9,7 +9,7 @@ import {
   ToolNotFoundError,
   ToolValidationError,
 } from "../index";
-import { MAPPED_TOOLS_TOKEN, TOOL_CONTAINER_TOKEN } from "../lib/core/constants";
+import { MAPPED_TOOLS_TOKEN, TOOL_CONTAINER_TOKEN } from "../lib/core/symbols";
 import type { LlmToolDefinition, MappedToolDefinition } from "../lib/core/types";
 
 describe("llm-tools.service", () => {

@@ -1,11 +1,16 @@
-import { Inject, Injectable, Optional, type Type } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
 import { toOpenAITools, type OpenAIFunctionTool } from "./adapters/openai";
-import { MAPPED_TOOLS_TOKEN, TOOL_CONTAINER_TOKEN, TOOL_USE_ITEMS_TOKEN } from "./core/constants";
 import { isDefinedTool, materializeDefinedTool } from "./core/define-tool";
 import { ToolAbortedError, ToolNotFoundError } from "./core/errors";
 import { runInterceptorPipeline } from "./core/pipeline";
 import { buildParamsZodObject, parseToolCallArguments, zodToJsonSchema } from "./core/schema";
+import {
+  DISPOSE_SYMBOL,
+  MAPPED_TOOLS_TOKEN,
+  TOOL_CONTAINER_TOKEN,
+  TOOL_USE_ITEMS_TOKEN,
+} from "./core/symbols";
 import type {
   AnyDefinedTool,
   AnyToolDefinition,
@@ -17,48 +22,17 @@ import type {
   ToolCallMeta,
   ToolExecuteRequest,
   ToolExecutionContext,
-  ToolInterceptor,
-  ToolInterceptorEntry,
-  ToolInterceptorFn,
-  ToolPlugin,
   ToolRegistration,
   ToolUseEntry,
 } from "./core/types";
 import { matchesToolTags } from "./utils/tags";
+import { resolveGlobalInterceptors, resolveInterceptorFn, resolvePlugins } from "./use-resolver";
 
 const NEVER_ABORTED_SIGNAL = new AbortController().signal;
-const DISPOSE_SYMBOL: typeof Symbol.dispose =
-  typeof Symbol.dispose === "symbol"
-    ? Symbol.dispose
-    : (Symbol.for("Symbol.dispose") as typeof Symbol.dispose);
-
-function isClassToken<TContext>(
-  entry: unknown,
-): entry is Type<ToolInterceptor<TContext> | ToolPlugin<TContext>> {
-  if (typeof entry !== "function") return false;
-  const proto = (entry as { prototype?: Record<string, unknown> }).prototype;
-  if (!proto) return false;
-  return (
-    typeof proto.intercept === "function" ||
-    typeof proto.resolveTools === "function" ||
-    typeof proto.resolveMissingTool === "function"
-  );
-}
-
-function isPluginObject<TContext>(entry: unknown): entry is ToolPlugin<TContext> {
-  if (entry === null || typeof entry !== "object") return false;
-  const candidate = entry as Record<string, unknown>;
-  return (
-    typeof candidate.resolveTools === "function" ||
-    typeof candidate.resolveMissingTool === "function" ||
-    typeof candidate.intercept === "function"
-  );
-}
 
 @Injectable()
 export class LlmToolsService<TContext = unknown> {
   private readonly runtimeTools = new Map<string, AnyToolDefinition<TContext>>();
-
   private readonly useEntries: readonly ToolUseEntry<TContext>[];
   private readonly moduleRef: ModuleRef | undefined;
 
@@ -118,7 +92,7 @@ export class LlmToolsService<TContext = unknown> {
       current = current.filter((tool) => matchesToolTags(tool.tags, options.tags!));
     }
 
-    for (const plugin of this.resolvePlugins()) {
+    for (const plugin of resolvePlugins(this.useEntries, this.moduleRef)) {
       if (!plugin.resolveTools) continue;
       signal.throwIfAborted();
       current = await plugin.resolveTools(current, { context, signal });
@@ -210,7 +184,7 @@ export class LlmToolsService<TContext = unknown> {
 
     let tool = scopeTools.find((candidate) => candidate.name === request.name);
     if (!tool) {
-      for (const plugin of this.resolvePlugins()) {
+      for (const plugin of resolvePlugins(this.useEntries, this.moduleRef)) {
         if (!plugin.resolveMissingTool) continue;
         const matched = plugin.resolveMissingTool(request.name, scopeTools, { context });
         if (matched) {
@@ -234,9 +208,9 @@ export class LlmToolsService<TContext = unknown> {
       deferredParseError = error;
     }
 
-    const globalInterceptors = this.resolveGlobalInterceptors();
+    const globalInterceptors = resolveGlobalInterceptors(this.useEntries, this.moduleRef);
     const localInterceptors = (tool.interceptors ?? []).map((entry) =>
-      this.resolveInterceptorFn(entry),
+      resolveInterceptorFn(entry, this.moduleRef),
     );
     const allInterceptors = [...globalInterceptors, ...localInterceptors];
 
@@ -292,65 +266,5 @@ export class LlmToolsService<TContext = unknown> {
     });
 
     return result as TResult;
-  }
-
-  private resolvePlugins(): ToolPlugin<TContext>[] {
-    const plugins: ToolPlugin<TContext>[] = [];
-    for (const entry of this.useEntries) {
-      const resolved = this.resolveUseEntry(entry);
-      if (isPluginObject<TContext>(resolved)) {
-        plugins.push(resolved);
-      }
-    }
-    return plugins;
-  }
-
-  private resolveGlobalInterceptors(): ToolInterceptorFn<TContext>[] {
-    const fns: ToolInterceptorFn<TContext>[] = [];
-    for (const entry of this.useEntries) {
-      const resolved = this.resolveUseEntry(entry);
-      if (typeof resolved === "function") {
-        fns.push(resolved);
-      } else if (resolved && typeof resolved.intercept === "function") {
-        fns.push(resolved.intercept.bind(resolved));
-      }
-    }
-    return fns;
-  }
-
-  private resolveInterceptorFn(entry: ToolInterceptorEntry<TContext>): ToolInterceptorFn<TContext> {
-    const resolved = this.resolveUseEntry(entry);
-    if (typeof resolved === "function") {
-      return resolved;
-    }
-    if (resolved && typeof resolved.intercept === "function") {
-      return resolved.intercept.bind(resolved);
-    }
-    throw new Error("Invalid ToolInterceptor entry.");
-  }
-
-  /**
-   * Resolves a class token, instance, or function entry passed via `use` / `@UseToolInterceptors`.
-   * Class tokens are looked up in NestJS DI first, falling back to `new entry()` for zero-arg classes.
-   */
-  private resolveUseEntry(
-    entry: ToolUseEntry<TContext>,
-  ): ToolInterceptorFn<TContext> | ToolInterceptor<TContext> | ToolPlugin<TContext> {
-    if (isClassToken<TContext>(entry)) {
-      if (this.moduleRef) {
-        try {
-          return this.moduleRef.get(entry, { strict: false });
-        } catch {
-          // Fall through for zero-arg classes not explicitly listed in providers.
-        }
-      }
-      if (entry.length === 0) {
-        return new entry();
-      }
-      throw new Error(
-        `Unable to resolve "${entry.name}" from NestJS DI. Register it in your module's providers or pass it to LlmToolsModule.forRoot({ providers: [${entry.name}] }).`,
-      );
-    }
-    return entry as ToolInterceptorFn<TContext> | ToolInterceptor<TContext> | ToolPlugin<TContext>;
   }
 }

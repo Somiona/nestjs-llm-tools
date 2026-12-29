@@ -1,6 +1,6 @@
 import type { Type } from "@nestjs/common";
 import type { z } from "zod";
-import type { DEFINED_TOOL_SYMBOL } from "./constants";
+import type { CONTEXT_KEY_TYPE, DEFINED_TOOL_SYMBOL, SCHEMA_TYPES_BRAND } from "./symbols";
 
 // ---------------------------------------------------------------------------
 // Core Tool Definitions
@@ -34,9 +34,6 @@ export interface NestToolSource {
   readonly handler: (...args: any[]) => unknown;
   readonly propertyKey?: string | symbol;
 }
-
-declare const SCHEMA_TYPES_BRAND: unique symbol;
-declare const CONTEXT_KEY_TYPE: unique symbol;
 
 export interface ToolSchemaAdapter<out TOutput = unknown, in TInput = TOutput> {
   readonly jsonSchema: JsonSchemaObject;
