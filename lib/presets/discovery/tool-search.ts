@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { defineTool, materializeDefinedTool } from "../../core/define-tool";
-import type { Awaitable, ToolDefinition, ToolPlugin } from "../../core/types";
+import type { AnyToolDefinition, Awaitable, ToolPlugin } from "../../core/types";
 import { BoundedLru } from "../../utils/lru-cache";
 import { createTagMatcher } from "../../utils/tags";
 import { normalizeToolName, tokenizeText } from "../../utils/text-match";
 
 export type PinnedToolRule<TContext = unknown> =
   | string
-  | ((tool: ToolDefinition<any, any, TContext>, context: TContext) => boolean);
+  | ((tool: AnyToolDefinition<TContext>, context: TContext) => boolean);
 
 export interface ToolSearchSessionStore {
   get(sessionId: string): Awaitable<ReadonlySet<string> | readonly string[] | undefined>;
@@ -29,9 +29,9 @@ export interface ToolSearchMatcherOptions<TContext> {
   /** Optional custom search scorer (for example BM25 or vector embeddings). */
   readonly matcher?: (
     query: string,
-    candidates: readonly ToolDefinition<any, any, TContext>[],
+    candidates: readonly AnyToolDefinition<TContext>[],
     limit: number,
-  ) => Awaitable<readonly ToolDefinition<any, any, TContext>[]>;
+  ) => Awaitable<readonly AnyToolDefinition<TContext>[]>;
 }
 
 export interface ToolSearchOptions<TContext = unknown> {
@@ -63,11 +63,15 @@ export function createInMemoryToolSessionStore(maxSessions = 256): ToolSearchSes
   };
 }
 
+/**
+ * Default lexical scorer for `toolSearch`: returns an exact name match immediately,
+ * otherwise ranks candidates by normalized name, prefix, tag, and summary/description tokens.
+ */
 function defaultSearchTools<TContext>(
   query: string,
-  candidates: readonly ToolDefinition<any, any, TContext>[],
+  candidates: readonly AnyToolDefinition<TContext>[],
   limit: number,
-): ToolDefinition<any, any, TContext>[] {
+): AnyToolDefinition<TContext>[] {
   const trimmed = query.trim();
   if (!trimmed) return [];
 
@@ -76,7 +80,7 @@ function defaultSearchTools<TContext>(
 
   const normalizedQuery = normalizeToolName(trimmed);
   const queryTokens = [...new Set(tokenizeText(trimmed))];
-  const scored: { tool: ToolDefinition<any, any, TContext>; score: number }[] = [];
+  const scored: { tool: AnyToolDefinition<TContext>; score: number }[] = [];
 
   for (const tool of candidates) {
     const normalizedToolName = normalizeToolName(tool.name);
@@ -114,7 +118,7 @@ function defaultSearchTools<TContext>(
 
 function matchesPinnedRule<TContext>(
   rule: PinnedToolRule<TContext>,
-  tool: ToolDefinition<any, any, TContext>,
+  tool: AnyToolDefinition<TContext>,
   context: TContext,
 ): boolean {
   if (typeof rule === "function") return rule(tool, context);
@@ -188,8 +192,8 @@ export function toolSearch<TContext = unknown>(
     async resolveTools(tools, { context }) {
       const activatedNames = await getActivatedNames(context);
 
-      const visible: ToolDefinition<any, any, TContext>[] = [];
-      const searchable: ToolDefinition<any, any, TContext>[] = [];
+      const visible: AnyToolDefinition<TContext>[] = [];
+      const searchable: AnyToolDefinition<TContext>[] = [];
 
       for (const tool of tools) {
         const isPinned = pinnedRules.some((rule) => matchesPinnedRule(rule, tool, context));

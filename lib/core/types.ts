@@ -10,6 +10,9 @@ export type Awaitable<T> = T | Promise<T>;
 
 export type JsonSchemaObject = Readonly<Record<string, unknown>>;
 
+/** Extensible tool metadata map supporting both string keys and collision-free symbol keys. */
+export type ToolMeta = Readonly<Record<string | symbol, unknown>>;
+
 /** Advisory hints describing a tool's side-effect profile (used by guards & presets). */
 export interface ToolAnnotations {
   readonly readOnly?: boolean;
@@ -28,7 +31,7 @@ export interface ToolCallMeta {
 /** Original NestJS class and method reference retained for `Reflector` metadata lookups. */
 export interface NestToolSource {
   readonly target: Type<unknown>;
-  readonly handler: (...args: any[]) => any;
+  readonly handler: (...args: any[]) => unknown;
   readonly propertyKey?: string | symbol;
 }
 
@@ -43,7 +46,7 @@ export interface ToolSchemaAdapter<out TOutput = unknown, in TInput = TOutput> {
 }
 
 /** Server-side normalized tool descriptor. Use provider adapters to project for LLMs. */
-export interface ToolDefinition<TInput = any, TOutput = any, TContext = any> {
+export interface ToolDefinition<TInput = any, TOutput = any, in TContext = never> {
   readonly name: string;
   readonly description: string;
   readonly summary?: string;
@@ -54,9 +57,8 @@ export interface ToolDefinition<TInput = any, TOutput = any, TContext = any> {
   readonly inputValidator: ToolSchemaAdapter<TInput, never>;
   readonly outputValidator?: ToolSchemaAdapter<TOutput, never>;
   readonly source?: NestToolSource;
-  // Kept wide (`any`) so context-free tools remain assignable to typed runtimes.
-  readonly interceptors?: readonly ToolInterceptorEntry<any>[];
-  readonly meta?: Readonly<Record<string | symbol, unknown>>;
+  readonly interceptors?: readonly ToolInterceptorEntry<TContext>[];
+  readonly meta?: ToolMeta;
   readonly execute: (input: TInput, context: TContext, meta: ToolCallMeta) => Awaitable<TOutput>;
 }
 
@@ -64,7 +66,7 @@ export interface ToolDefinition<TInput = any, TOutput = any, TContext = any> {
 export type DefinedTool<
   TInput = any,
   TOutput = any,
-  TContext = any,
+  TContext = never,
   TName extends string | undefined = string | undefined,
   TTags extends readonly string[] = readonly string[],
 > = {
@@ -77,12 +79,18 @@ export type DefinedTool<
   readonly outputSchema?: JsonSchemaObject;
   readonly inputValidator: ToolSchemaAdapter<TInput, never>;
   readonly outputValidator?: ToolSchemaAdapter<TOutput, never>;
-  readonly interceptors?: readonly ToolInterceptorEntry<any>[];
-  readonly meta?: Readonly<Record<string | symbol, unknown>>;
+  readonly interceptors?: readonly ToolInterceptorEntry<TContext>[];
+  readonly meta?: ToolMeta;
   readonly execute: (input: TInput, context: TContext, meta: ToolCallMeta) => Awaitable<TOutput>;
 } & (undefined extends TName
   ? { readonly name?: Exclude<TName, undefined> }
   : { readonly name: TName });
+
+/** Type-erased `ToolDefinition` for heterogeneous tool collections scoped to `TContext`. */
+export type AnyToolDefinition<TContext = never> = ToolDefinition<any, any, TContext>;
+
+/** Type-erased `DefinedTool` for heterogeneous registration APIs scoped to `TContext`. */
+export type AnyDefinedTool<TContext = never> = DefinedTool<any, any, TContext>;
 
 /** Callable disposer returned by `LlmToolsService.register()`; also works with TS 5.2 `using`. */
 export type ToolRegistration = (() => void) & Disposable;
@@ -93,7 +101,7 @@ export type ToolRegistration = (() => void) & Disposable;
 
 /** Read-only context passed to `ToolInterceptor`, modeled after NestJS `ExecutionContext`. */
 export interface ToolExecutionContext<out TContext = unknown> {
-  readonly tool: ToolDefinition<any, any, any>;
+  readonly tool: AnyToolDefinition;
   readonly args: unknown;
   readonly context: TContext;
   readonly signal: AbortSignal;
@@ -101,7 +109,7 @@ export interface ToolExecutionContext<out TContext = unknown> {
   /** Original requested tool name when resolved via `resolveMissingTool`. */
   readonly requestedName?: string;
   getClass(): Type<unknown> | undefined;
-  getHandler(): ((...args: any[]) => any) | undefined;
+  getHandler(): ((...args: any[]) => unknown) | undefined;
 }
 
 export type ToolNext = (overrideArgs?: unknown) => Promise<unknown>;
@@ -123,16 +131,16 @@ export type ToolInterceptorEntry<TContext = unknown> =
 export interface ToolPlugin<TContext = unknown> {
   /** Pure pipe hook: filter, add, or transform the visible tools for this turn. */
   resolveTools?(
-    tools: readonly ToolDefinition<any, any, TContext>[],
+    tools: readonly AnyToolDefinition<TContext>[],
     ctx: { readonly context: TContext; readonly signal: AbortSignal },
-  ): Awaitable<readonly ToolDefinition<any, any, TContext>[]>;
+  ): Awaitable<readonly AnyToolDefinition<TContext>[]>;
 
   /** Fallback hook when an exact tool name is not found (e.g. fuzzy name correction). */
   resolveMissingTool?(
     requestedName: string,
-    tools: readonly ToolDefinition<any, any, TContext>[],
+    tools: readonly AnyToolDefinition<TContext>[],
     ctx: { readonly context: TContext },
-  ): ToolDefinition<any, any, TContext> | undefined;
+  ): AnyToolDefinition<TContext> | undefined;
 
   /** Optional execution interceptor with the exact same signature as ToolInterceptor. */
   intercept?: ToolInterceptorFn<TContext>;
@@ -160,7 +168,7 @@ export interface ToolExecuteRequest<TContext = unknown> {
 }
 
 export interface ResolvedToolkit<TContext = unknown> {
-  readonly tools: readonly ToolDefinition<any, any, TContext>[];
+  readonly tools: readonly AnyToolDefinition<TContext>[];
   readonly context: TContext;
   execute<TResult = unknown>(
     request: Omit<ToolExecuteRequest<TContext>, "context"> & { readonly context?: TContext },
@@ -205,7 +213,7 @@ export interface LlmToolOptions<TInstance = unknown> {
   readonly annotations?: ToolAnnotations;
   readonly input?: z.ZodType<Record<string, unknown>>;
   readonly output?: z.ZodType;
-  readonly meta?: Readonly<Record<string | symbol, unknown>>;
+  readonly meta?: ToolMeta;
 }
 
 /** Legacy container item shape retained for backward compatibility with TOOL_CONTAINER_TOKEN. */
@@ -225,10 +233,10 @@ export interface MappedToolParam extends LlmToolParam {
 
 export interface MappedToolDefinition extends LlmToolDefinition {
   readonly handlerParamLen: number;
-  readonly instance: any;
-  readonly handler: (...args: any[]) => any;
+  readonly instance: unknown;
+  readonly handler: (...args: any[]) => unknown;
   readonly parameters: Record<string, MappedToolParam>;
-  readonly definition: ToolDefinition;
+  readonly definition: AnyToolDefinition;
 }
 
 interface ContextKeyBrand<in out T> {

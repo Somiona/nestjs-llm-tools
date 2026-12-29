@@ -13,13 +13,13 @@ import {
 import { isDefinedTool, materializeDefinedTool } from "./core/define-tool";
 import { buildParamsZodObject, createZodSchemaAdapter, normalizeAnnotations } from "./core/schema";
 import type {
+  AnyToolDefinition,
   LlmToolDefinition,
   LlmToolOptions,
   LlmToolParam,
   MappedToolDefinition,
   MappedToolParam,
   ToolCallMeta,
-  ToolDefinition,
   ToolInterceptorEntry,
 } from "./core/types";
 import { validateToolTag } from "./utils/tags";
@@ -41,6 +41,10 @@ export class LlmToolsLoader implements OnModuleInit {
     private readonly moduleOptions: LlmToolsModuleOptions,
   ) {}
 
+  /**
+   * Scans all NestJS providers and controllers for `@LlmTool` methods and `defineTool()`
+   * properties, enforces static dependency trees, and registers them into the module store.
+   */
   onModuleInit(): void {
     const providers = [
       ...this.discoveryService.getProviders(),
@@ -63,7 +67,7 @@ export class LlmToolsLoader implements OnModuleInit {
       const providerClass = prototype.constructor as Type<unknown>;
       const classInterceptors =
         (Reflect.getOwnMetadata(TOOL_INTERCEPTORS_METAKEY, providerClass) as
-          | ToolInterceptorEntry[]
+          | ToolInterceptorEntry<never>[]
           | undefined) ?? [];
 
       const methods = this.metadataScanner.getAllMethodNames(prototype);
@@ -73,7 +77,7 @@ export class LlmToolsLoader implements OnModuleInit {
           if (typeof method !== "function") return null;
           const metadata = this.reflector.get<LlmToolOptions | undefined>(TOOLS_METAKEY, method);
           return metadata !== undefined
-            ? ([methodName, metadata, method as (...args: any[]) => any] as const)
+            ? ([methodName, metadata, method as (...args: any[]) => unknown] as const)
             : null;
         })
         .filter((entry) => entry !== null);
@@ -82,7 +86,7 @@ export class LlmToolsLoader implements OnModuleInit {
         instance && typeof instance === "object"
           ? Reflect.ownKeys(instance).flatMap((key) => {
               const value: unknown = Reflect.get(instance, key);
-              return isDefinedTool(value) ? ([[key, value]] as const) : [];
+              return isDefinedTool<never>(value) ? ([[key, value]] as const) : [];
             })
           : [];
 
@@ -118,10 +122,10 @@ export class LlmToolsLoader implements OnModuleInit {
           : String(propertyKey);
         const propInterceptors =
           (Reflect.getOwnMetadata(TOOL_INTERCEPTORS_METAKEY, prototype, propertyKey) as
-            | ToolInterceptorEntry[]
+            | ToolInterceptorEntry<never>[]
             | undefined) ?? [];
 
-        const definition = materializeDefinedTool(defined, defaultName, {
+        const definition = materializeDefinedTool<never>(defined, defaultName, {
           source: { target: providerClass, handler: defined.execute, propertyKey },
           interceptors: [...classInterceptors, ...propInterceptors],
         });
@@ -131,15 +135,20 @@ export class LlmToolsLoader implements OnModuleInit {
     }
   }
 
+  /**
+   * Compiles a single `@LlmTool`-decorated method into a `ToolDefinition`, supporting both
+   * whole-input Zod schema mode (`options.input`) and positional `@ToolParam` / `@ToolContext` /
+   * `@ToolSignal` parameter injection mode.
+   */
   private registerMethodTool(args: {
     providerName: string;
     providerClass: Type<unknown>;
-    classInterceptors: readonly ToolInterceptorEntry[];
+    classInterceptors: readonly ToolInterceptorEntry<never>[];
     instance: object;
     prototype: object;
     methodName: string;
     options: LlmToolOptions;
-    protoMethod: (...a: any[]) => any;
+    protoMethod: (...a: any[]) => unknown;
     prefixClassName: boolean;
     separator: string;
   }) {
@@ -180,7 +189,7 @@ export class LlmToolsLoader implements OnModuleInit {
 
     const methodInterceptors =
       (Reflect.getOwnMetadata(TOOL_INTERCEPTORS_METAKEY, protoMethod) as
-        | ToolInterceptorEntry[]
+        | ToolInterceptorEntry<never>[]
         | undefined) ?? [];
     const interceptors = [...classInterceptors, ...methodInterceptors];
 
@@ -189,7 +198,7 @@ export class LlmToolsLoader implements OnModuleInit {
       | undefined;
     const boundMethod: unknown = Reflect.get(instance, methodName);
     const handler =
-      typeof boundMethod === "function" ? (boundMethod as (...a: any[]) => any) : protoMethod;
+      typeof boundMethod === "function" ? (boundMethod as (...a: any[]) => unknown) : protoMethod;
     const handlerParamLen = designParamTypes?.length ?? handler.length;
 
     const outputValidator = options.output
@@ -208,7 +217,7 @@ export class LlmToolsLoader implements OnModuleInit {
       }
 
       const inputValidator = createZodSchemaAdapter(options.input, name, "input");
-      const definition: ToolDefinition = Object.freeze({
+      const definition: AnyToolDefinition = Object.freeze({
         name,
         description,
         ...(options.summary !== undefined ? { summary: options.summary } : {}),
@@ -267,7 +276,7 @@ export class LlmToolsLoader implements OnModuleInit {
       ...Array.from(paramIndices, (idx) => idx + 1),
     );
 
-    const definition: ToolDefinition = Object.freeze({
+    const definition: AnyToolDefinition = Object.freeze({
       name,
       description,
       ...(options.summary !== undefined ? { summary: options.summary } : {}),
@@ -298,11 +307,12 @@ export class LlmToolsLoader implements OnModuleInit {
     this.storeTool(definition, params, instance, handler, argLength, mappedParams);
   }
 
+  /** Registers a compiled tool into both the mapped lookup table and legacy container array. */
   private storeTool(
-    definition: ToolDefinition,
+    definition: AnyToolDefinition,
     params: Record<number, LlmToolParam>,
     instance: unknown,
-    handler: (...args: any[]) => any,
+    handler: (...args: any[]) => unknown,
     handlerParamLen: number,
     mappedParams: Record<string, MappedToolParam> = Object.create(null),
   ) {

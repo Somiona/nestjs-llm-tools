@@ -1,5 +1,10 @@
 import type { ToolExecutionContext, ToolInterceptorFn } from "./types";
 
+/**
+ * Runs an onion-style interceptor chain around `terminal`.
+ * Each interceptor may call `next()` at most once during its execution and may
+ * pass an `overrideArgs` value to replace `ctx.args` for downstream interceptors.
+ */
 export async function runInterceptorPipeline<TContext>(
   interceptors: readonly ToolInterceptorFn<TContext>[],
   initialContext: ToolExecutionContext<TContext>,

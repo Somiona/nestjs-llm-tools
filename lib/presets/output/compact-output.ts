@@ -26,6 +26,10 @@ function isScalar(value: unknown): boolean {
   );
 }
 
+/**
+ * Validates that `rows` is a homogeneous array of flat scalar-valued plain objects
+ * meeting `minLength`, returning the union of headers and row records for tabular rendering.
+ */
 function extractFlatTable(
   rows: readonly unknown[],
   minLength: number,
@@ -100,6 +104,10 @@ function stripNullishDeep(value: unknown): unknown {
   return value;
 }
 
+/**
+ * Compacts a structured value according to `mode`: renders flat arrays (or `{ scalarMeta, items }`
+ * envelopes) as TSV/Markdown tables when eligible, or falls back to compact JSON.
+ */
 function renderValue(
   value: unknown,
   mode: CompactOutputMode,

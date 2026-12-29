@@ -7,14 +7,14 @@ import { ToolAbortedError, ToolNotFoundError } from "./core/errors";
 import { runInterceptorPipeline } from "./core/pipeline";
 import { buildParamsZodObject, parseToolCallArguments, zodToJsonSchema } from "./core/schema";
 import type {
-  DefinedTool,
+  AnyDefinedTool,
+  AnyToolDefinition,
   JsonSchemaObject,
   LlmToolDefinition,
   MappedToolDefinition,
   ResolvedToolkit,
   ResolveToolsOptions,
   ToolCallMeta,
-  ToolDefinition,
   ToolExecuteRequest,
   ToolExecutionContext,
   ToolInterceptor,
@@ -57,7 +57,7 @@ function isPluginObject<TContext>(entry: unknown): entry is ToolPlugin<TContext>
 
 @Injectable()
 export class LlmToolsService<TContext = unknown> {
-  private readonly runtimeTools = new Map<string, ToolDefinition<any, any, TContext>>();
+  private readonly runtimeTools = new Map<string, AnyToolDefinition<TContext>>();
 
   private readonly useEntries: readonly ToolUseEntry<TContext>[];
   private readonly moduleRef: ModuleRef | undefined;
@@ -82,12 +82,10 @@ export class LlmToolsService<TContext = unknown> {
    * Programmatically register a tool at runtime (accepts `defineTool(...)` or `ToolDefinition`).
    * Returns a callable disposer that also implements `Symbol.dispose` for `using`.
    */
-  register(
-    tool: ToolDefinition<any, any, TContext> | DefinedTool<any, any, TContext>,
-  ): ToolRegistration {
-    const definition: ToolDefinition<any, any, TContext> = isDefinedTool<TContext>(tool)
+  register(tool: AnyToolDefinition<TContext> | AnyDefinedTool<TContext>): ToolRegistration {
+    const definition: AnyToolDefinition<TContext> = isDefinedTool<TContext>(tool)
       ? materializeDefinedTool<TContext>(tool, tool.name ?? "")
-      : (tool as ToolDefinition<any, any, TContext>);
+      : (tool as AnyToolDefinition<TContext>);
     if (Object.hasOwn(this.tools, definition.name) || this.runtimeTools.has(definition.name)) {
       throw new Error(`Duplicate LLM tool name "${definition.name}".`);
     }
@@ -99,9 +97,9 @@ export class LlmToolsService<TContext = unknown> {
   }
 
   /** Returns all registered server-side `ToolDefinition`s (discovered + programmatic). */
-  getToolDefinitions(): readonly ToolDefinition<any, any, TContext>[] {
+  getToolDefinitions(): readonly AnyToolDefinition<TContext>[] {
     const discovered = Object.values(this.tools).map(
-      (entry) => entry.definition as ToolDefinition<any, any, TContext>,
+      (entry) => entry.definition as AnyToolDefinition<TContext>,
     );
     return [...discovered, ...this.runtimeTools.values()];
   }
@@ -115,7 +113,7 @@ export class LlmToolsService<TContext = unknown> {
     const signal = options.signal ?? NEVER_ABORTED_SIGNAL;
     signal.throwIfAborted();
 
-    let current: readonly ToolDefinition<any, any, TContext>[] = this.getToolDefinitions();
+    let current: readonly AnyToolDefinition<TContext>[] = this.getToolDefinitions();
     if (options.tags && options.tags.length > 0) {
       current = current.filter((tool) => matchesToolTags(tool.tags, options.tags!));
     }
@@ -126,7 +124,7 @@ export class LlmToolsService<TContext = unknown> {
       current = await plugin.resolveTools(current, { context, signal });
     }
 
-    const deduped: ToolDefinition<any, any, TContext>[] = [];
+    const deduped: AnyToolDefinition<TContext>[] = [];
     const seen = new Set<string>();
     for (const tool of current) {
       if (seen.has(tool.name)) continue;
@@ -198,8 +196,13 @@ export class LlmToolsService<TContext = unknown> {
     return toOpenAITools(this.getToolDefinitions());
   }
 
+  /**
+   * Executes a tool call against `scopeTools`: resolves exact or plugin-matched tools,
+   * parses JSON arguments (deferring parse errors into the interceptor pipeline), runs
+   * global and local interceptors, validates input/output with Zod, and invokes the handler.
+   */
   private async executeInScope<TResult>(
-    scopeTools: readonly ToolDefinition<any, any, TContext>[],
+    scopeTools: readonly AnyToolDefinition<TContext>[],
     request: ToolExecuteRequest<TContext>,
   ): Promise<TResult> {
     const context = request.context as TContext;
@@ -326,6 +329,10 @@ export class LlmToolsService<TContext = unknown> {
     throw new Error("Invalid ToolInterceptor entry.");
   }
 
+  /**
+   * Resolves a class token, instance, or function entry passed via `use` / `@UseToolInterceptors`.
+   * Class tokens are looked up in NestJS DI first, falling back to `new entry()` for zero-arg classes.
+   */
   private resolveUseEntry(
     entry: ToolUseEntry<TContext>,
   ): ToolInterceptorFn<TContext> | ToolInterceptor<TContext> | ToolPlugin<TContext> {

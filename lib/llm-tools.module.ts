@@ -10,7 +10,7 @@ import type { ToolUseEntry } from "./core/types";
 import { LlmToolsLoader } from "./llm-tools.loader";
 import { LlmToolsService } from "./llm-tools.service";
 
-export interface LlmToolsModuleOptions<TContext = any> {
+export interface LlmToolsModuleOptions<TContext = unknown> {
   /**
    * Prefix tool name with class name when no explicit `name` is provided.
    * @default true
@@ -46,7 +46,11 @@ export class LlmToolsModule {
     ];
   }
 
-  static forRoot<TContext = any>(options?: LlmToolsModuleOptions<TContext>): DynamicModule {
+  /**
+   * Registers the global `LlmToolsModule` with isolated per-app tool registries,
+   * automatic NestJS tool discovery, and optional global interceptors/plugins.
+   */
+  static forRoot<TContext = unknown>(options?: LlmToolsModuleOptions<TContext>): DynamicModule {
     const resolvedOptions = {
       prefixClassName: options?.prefixClassName ?? true,
       nameSeparator: options?.nameSeparator ?? "_",

@@ -54,6 +54,10 @@ function truncateString(text: string, maxBytes: number, headRatio: number, marke
   return `${sliceUtf8Head(text, headBytes)}${marker}${sliceUtf8Tail(text, available - headBytes)}`;
 }
 
+/**
+ * Truncates an oversized JSON-serializable value into a valid structured envelope containing
+ * preserved scalar summary keys plus UTF-8-safe `head`/`tail` slices within `maxBytes`.
+ */
 function truncateStructuredValue(
   value: unknown,
   serialized: string,

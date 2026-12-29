@@ -1,4 +1,4 @@
-import type { ToolDefinition, ToolPlugin } from "../../core/types";
+import type { AnyToolDefinition, ToolPlugin } from "../../core/types";
 import { boundedEditDistance, normalizeToolName } from "../../utils/text-match";
 
 export type FuzzyMatchPolicy = "readOnly" | "allow" | "reject";
@@ -21,18 +21,21 @@ export interface FuzzyToolMatchOptions {
   readonly formatNotice?: (requestedName: string, executedName: string) => string;
 }
 
+/**
+ * Selects the closest candidate tool name using three ranked tiers:
+ * normalized exact match > normalized prefix match > bounded Levenshtein distance,
+ * breaking ties by shorter distance and then lexicographical tool name order.
+ */
 function findBestMatch<TContext>(
   requestedName: string,
-  tools: readonly ToolDefinition<any, any, TContext>[],
+  tools: readonly AnyToolDefinition<TContext>[],
   prefix: boolean,
   maxDistance: number,
-): ToolDefinition<any, any, TContext> | undefined {
+): AnyToolDefinition<TContext> | undefined {
   const key = normalizeToolName(requestedName);
   if (!key) return undefined;
 
-  let best:
-    | { tool: ToolDefinition<any, any, TContext>; rank: number; distance: number }
-    | undefined;
+  let best: { tool: AnyToolDefinition<TContext>; rank: number; distance: number } | undefined;
 
   for (const tool of tools) {
     const candidateKey = normalizeToolName(tool.name);

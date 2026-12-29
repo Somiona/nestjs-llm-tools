@@ -1,5 +1,5 @@
 import { isDefinedTool, materializeDefinedTool } from "../../core/define-tool";
-import type { Awaitable, DefinedTool, ToolDefinition, ToolPlugin } from "../../core/types";
+import type { AnyDefinedTool, AnyToolDefinition, Awaitable, ToolPlugin } from "../../core/types";
 import { BoundedLru } from "../../utils/lru-cache";
 
 export interface DynamicToolsCacheOptions<TContext> {
@@ -13,7 +13,7 @@ export interface DynamicToolsOptions<TContext = unknown> {
   readonly provide: (
     context: TContext,
     signal: AbortSignal,
-  ) => Awaitable<readonly (ToolDefinition<any, any, TContext> | DefinedTool<any, any, TContext>)[]>;
+  ) => Awaitable<readonly (AnyToolDefinition<TContext> | AnyDefinedTool<TContext>)[]>;
   readonly cache?: DynamicToolsCacheOptions<NoInfer<TContext>>;
 }
 
@@ -38,7 +38,7 @@ export interface DynamicToolsOptions<TContext = unknown> {
 export function dynamicTools<TContext = unknown>(
   options: DynamicToolsOptions<TContext>,
 ): ToolPlugin<TContext> {
-  const cache = new BoundedLru<string, readonly ToolDefinition<any, any, TContext>[]>(
+  const cache = new BoundedLru<string, readonly AnyToolDefinition<TContext>[]>(
     options.cache?.maxEntries ?? 128,
   );
 
@@ -49,10 +49,10 @@ export function dynamicTools<TContext = unknown>(
 
       if (!injected) {
         const raw = await options.provide(context, signal);
-        const materialized: ToolDefinition<any, any, TContext>[] = raw.map((item) =>
+        const materialized: AnyToolDefinition<TContext>[] = raw.map((item) =>
           isDefinedTool<TContext>(item)
             ? materializeDefinedTool<TContext>(item, item.name ?? "")
-            : (item as ToolDefinition<any, any, TContext>),
+            : (item as AnyToolDefinition<TContext>),
         );
         injected = materialized;
         if (cacheKey !== undefined) {

@@ -28,7 +28,9 @@ type MethodParamDecorator = (
   parameterIndex: number,
 ) => void;
 
-type TypedMethodDecorator<TConstraint extends (...args: any[]) => any> = <T extends TConstraint>(
+type TypedMethodDecorator<TConstraint extends (...args: any[]) => unknown> = <
+  T extends TConstraint,
+>(
   target: object,
   propertyKey: string | symbol,
   descriptor: TypedPropertyDescriptor<T>,
@@ -41,7 +43,7 @@ type TypedMethodDecorator<TConstraint extends (...args: any[]) => any> = <T exte
  * - Options with `output` schema -> also checks the method return type in both modes.
  */
 export interface LlmToolDecoratorFactory {
-  (description: string): TypedMethodDecorator<(...args: any[]) => any>;
+  (description: string): TypedMethodDecorator<(...args: any[]) => unknown>;
   <I extends z.ZodType<Record<string, unknown>>, O extends z.ZodType, Self = unknown>(
     options: LlmToolOptions<Self> & { readonly input: I; readonly output: O },
   ): TypedMethodDecorator<
@@ -57,7 +59,7 @@ export interface LlmToolDecoratorFactory {
   ): TypedMethodDecorator<(...args: any[]) => Awaitable<z.input<O>>>;
   <Self = unknown>(
     options: LlmToolOptions<Self> & { readonly input?: never },
-  ): TypedMethodDecorator<(...args: any[]) => any>;
+  ): TypedMethodDecorator<(...args: any[]) => unknown>;
 }
 
 /**
@@ -199,13 +201,13 @@ export const ToolSignal = (): MethodParamDecorator => {
  * an `@LlmTool` method, or a `defineTool()` class property.
  */
 export function UseToolInterceptors(
-  ...interceptors: readonly ToolInterceptorEntry<any>[]
+  ...interceptors: readonly ToolInterceptorEntry<never>[]
 ): ClassDecorator & MethodDecorator & PropertyDecorator {
   return (target: object, propertyKey?: string | symbol, descriptor?: PropertyDescriptor) => {
     if (propertyKey === undefined) {
       const existing =
         (Reflect.getOwnMetadata(TOOL_INTERCEPTORS_METAKEY, target) as
-          | ToolInterceptorEntry[]
+          | ToolInterceptorEntry<never>[]
           | undefined) ?? [];
       Reflect.defineMetadata(TOOL_INTERCEPTORS_METAKEY, [...existing, ...interceptors], target);
       return;
@@ -214,7 +216,7 @@ export function UseToolInterceptors(
     if (descriptor && typeof descriptor.value === "function") {
       const existing =
         (Reflect.getOwnMetadata(TOOL_INTERCEPTORS_METAKEY, descriptor.value) as
-          | ToolInterceptorEntry[]
+          | ToolInterceptorEntry<never>[]
           | undefined) ?? [];
       Reflect.defineMetadata(
         TOOL_INTERCEPTORS_METAKEY,
@@ -226,7 +228,7 @@ export function UseToolInterceptors(
 
     const existing =
       (Reflect.getOwnMetadata(TOOL_INTERCEPTORS_METAKEY, target, propertyKey) as
-        | ToolInterceptorEntry[]
+        | ToolInterceptorEntry<never>[]
         | undefined) ?? [];
     Reflect.defineMetadata(
       TOOL_INTERCEPTORS_METAKEY,

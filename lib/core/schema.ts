@@ -51,6 +51,7 @@ export function createZodSchemaAdapter<S extends z.ZodType>(
   };
 }
 
+/** Converts a single `@ToolParam` descriptor (primitive or Zod schema) into a `z.ZodType`. */
 export function paramToZodType(param: LlmToolParam): z.ZodType {
   let schema: z.ZodType;
   if (typeof param.type === "string") {
@@ -89,6 +90,10 @@ export function buildParamsZodObject(
   return z.strictObject(shape);
 }
 
+/**
+ * Parses and validates raw tool call arguments into a plain JSON object.
+ * Empty strings resolve to `{}`; malformed JSON or non-object payloads throw `ToolArgumentsParseError`.
+ */
 export function parseToolCallArguments(
   rawArguments: string | Record<string, unknown>,
   toolName = "unknown",

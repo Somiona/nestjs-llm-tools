@@ -3,14 +3,16 @@ import { validateToolTag } from "../utils/tags";
 import { DEFINED_TOOL_SYMBOL } from "./constants";
 import { createZodSchemaAdapter, normalizeAnnotations } from "./schema";
 import type {
+  AnyDefinedTool,
+  AnyToolDefinition,
   Awaitable,
   ContextKey,
   DefinedTool,
   NestToolSource,
   ToolAnnotations,
   ToolCallMeta,
-  ToolDefinition,
   ToolInterceptorEntry,
+  ToolMeta,
   TypedStateMap,
 } from "./types";
 
@@ -34,7 +36,7 @@ export interface DefineToolSpec<
   readonly input?: TInputSchema;
   readonly output?: TOutputSchema;
   readonly interceptors?: readonly ToolInterceptorEntry<NoInfer<TContext>>[];
-  readonly meta?: Readonly<Record<string | symbol, unknown>>;
+  readonly meta?: ToolMeta;
   readonly execute: (
     input: z.output<TInputSchema>,
     context: TContext,
@@ -108,9 +110,10 @@ export function defineTool<
   return defined;
 }
 
-export function isDefinedTool<TContext = any>(
+/** Runtime type guard for handles created by `defineTool()`. */
+export function isDefinedTool<TContext = unknown>(
   value: unknown,
-): value is DefinedTool<any, any, TContext> {
+): value is AnyDefinedTool<TContext> {
   return (
     value !== null &&
     typeof value === "object" &&
@@ -118,14 +121,18 @@ export function isDefinedTool<TContext = any>(
   );
 }
 
+/**
+ * Converts a `defineTool()` handle into an immutable `ToolDefinition` by resolving
+ * its final name and merging optional NestJS source metadata and outer interceptors.
+ */
 export function materializeDefinedTool<TContext = unknown>(
-  defined: DefinedTool<any, any, TContext>,
+  defined: AnyDefinedTool<TContext>,
   resolvedName: string,
   extra?: {
     readonly source?: NestToolSource;
     readonly interceptors?: readonly ToolInterceptorEntry<TContext>[];
   },
-): ToolDefinition<any, any, TContext> {
+): AnyToolDefinition<TContext> {
   const name = defined.name ?? resolvedName;
   if (!name) {
     throw new Error("Tool definition requires a non-empty name.");
