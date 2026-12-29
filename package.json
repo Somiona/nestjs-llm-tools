@@ -1,9 +1,53 @@
 {
   "name": "nestjs-llm-tools",
-  "main": "dist/index.js",
+  "main": "dist/index.cjs",
   "module": "dist/index.js",
+  "types": "dist/index.d.ts",
   "type": "module",
-  "version": "0.0.4",
+  "sideEffects": false,
+  "version": "0.1.0",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./adapters/openai": {
+      "types": "./dist/adapters/openai.d.ts",
+      "import": "./dist/adapters/openai.js",
+      "require": "./dist/adapters/openai.cjs"
+    },
+    "./adapters/anthropic": {
+      "types": "./dist/adapters/anthropic.d.ts",
+      "import": "./dist/adapters/anthropic.js",
+      "require": "./dist/adapters/anthropic.cjs"
+    },
+    "./adapters/gemini": {
+      "types": "./dist/adapters/gemini.d.ts",
+      "import": "./dist/adapters/gemini.js",
+      "require": "./dist/adapters/gemini.cjs"
+    },
+    "./presets": {
+      "types": "./dist/presets/index.d.ts",
+      "import": "./dist/presets/index.js",
+      "require": "./dist/presets/index.cjs"
+    },
+    "./presets/discovery": {
+      "types": "./dist/presets/discovery.d.ts",
+      "import": "./dist/presets/discovery.js",
+      "require": "./dist/presets/discovery.cjs"
+    },
+    "./presets/execution": {
+      "types": "./dist/presets/execution.d.ts",
+      "import": "./dist/presets/execution.js",
+      "require": "./dist/presets/execution.cjs"
+    },
+    "./presets/output": {
+      "types": "./dist/presets/output.d.ts",
+      "import": "./dist/presets/output.js",
+      "require": "./dist/presets/output.cjs"
+    }
+  },
   "scripts": {
     "build": "tsup",
     "lint": "tsc --noEmit -p . && eslint \"lib/**/*.ts\" --fix",
